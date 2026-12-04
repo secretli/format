@@ -1,16 +1,23 @@
 /**
  * Short-code transfer of a share link in three legs through the relay: the
- * sender's CPace share (the offer), the receiver's share with a tag proving
- * it derived the same key (the answer), and only then the link, sealed for
- * the receiver (the delivery). The relay sees public shares, a tag and
- * fixed-size ciphertext; the words never leave the two devices. FORMAT.md
- * section 11.
+ * sender's CPace share and ML-KEM-768 encapsulation key (the offer), the
+ * receiver's share and ML-KEM ciphertext with a tag proving it derived the
+ * same key (the answer), and only then the link, sealed for the receiver
+ * (the delivery). The relay sees public values, a tag and the sealed link,
+ * which has one size whatever the link's; the words never leave the two
+ * devices. FORMAT.md section 11.
+ *
+ * The keys come from both exchanges: CPace proves the words, and ML-KEM
+ * keeps a recorded transfer closed should discrete logarithms on
+ * ristretto255 ever become feasible. This is version 2 of the transfer;
+ * version 1 was CPace alone, and the two do not interoperate.
  */
 import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { equalBytes } from "@noble/ciphers/utils.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha512 } from "@noble/hashes/sha2.js";
+import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 import {
   CPaceError,
   calculateGenerator,
@@ -24,9 +31,10 @@ import { transferPassword } from "./transferWords.js";
 /** Why a side ends a transfer early; delivering ends it as done. */
 export type TransferCloseReason = "cancelled" | "mismatch";
 
-/** The receiver's CPace share and its proof of the same key. */
+/** The receiver's CPace share, its ML-KEM ciphertext and its proof of the same key. */
 export interface TransferAnswer {
   readonly share: Uint8Array;
+  readonly ciphertext: Uint8Array;
   readonly confirmation: Uint8Array;
 }
 
@@ -55,10 +63,16 @@ export interface TransferParty {
   readonly origin: string;
 }
 
-/** The sender's first leg, kept until the answer arrives. */
+/**
+ * The sender's first leg, kept until the answer arrives. The share and the
+ * encapsulation key go to the relay when the transfer opens; the scalar and
+ * the decapsulation key, made for this transfer alone, never leave the sender.
+ */
 export interface TransferOffer {
   readonly share: Uint8Array;
+  readonly encapsulationKey: Uint8Array;
   readonly scalar: bigint;
+  readonly decapsulationKey: Uint8Array;
 }
 
 /** The other side ended the transfer, or it expired. */
@@ -83,8 +97,8 @@ export class CodeMismatchError extends Error {
 const encoder = new TextEncoder();
 const AD_SENDER = encoder.encode("sender");
 const AD_RECEIVER = encoder.encode("receiver");
-const CONFIRM_INFO = encoder.encode("secretli transfer v1 confirm");
-const PAYLOAD_INFO = encoder.encode("secretli transfer v1 payload");
+const CONFIRM_INFO = encoder.encode("secretli transfer v2 confirm");
+const PAYLOAD_INFO = encoder.encode("secretli transfer v2 payload");
 const PAYLOAD_AAD_SUFFIX = encoder.encode("payload");
 
 /** The link is padded to this size, so its length does not reach the relay. */
@@ -95,6 +109,16 @@ const NONCE_BYTES = 24;
 const TAG_BYTES = 16;
 export const SEALED_PAYLOAD_BYTES = NONCE_BYTES + PAYLOAD_PLAINTEXT_BYTES + TAG_BYTES;
 const CONFIRMATION_TAG_BYTES = 32;
+const ISK_BYTES = 64;
+/** The sender's ML-KEM-768 key in the offer leg. */
+export const ENCAPSULATION_KEY_BYTES = 1184;
+/** The receiver's ML-KEM-768 ciphertext in the answer leg; the sealed link is the other one. */
+export const KEM_CIPHERTEXT_BYTES = 1088;
+/**
+ * The secret both sides get from ML-KEM, which joins CPace's key. It is no
+ * share secret: that is what a link carries.
+ */
+export const KEM_SHARED_SECRET_BYTES = 32;
 
 function concat(...parts: Uint8Array[]): Uint8Array {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
@@ -106,9 +130,12 @@ function concat(...parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-/** CPace's channel identifier: binds a run to this protocol version and site. */
+/**
+ * CPace's channel identifier: binds a run to this protocol version, its two
+ * primitives and the site.
+ */
 export function channelIdentifier(origin: string): Uint8Array {
-  return encoder.encode(`secretli-transfer-v1 ${origin}`);
+  return encoder.encode(`secretli-transfer-v2 ristretto255+mlkem768 ${origin}`);
 }
 
 export interface TransferKeys {
@@ -116,16 +143,37 @@ export interface TransferKeys {
   readonly payload: Uint8Array;
 }
 
-export function deriveTransferKeys(isk: Uint8Array, sid: Uint8Array): TransferKeys {
+/**
+ * The confirmation and payload keys, from CPace's session key and ML-KEM's
+ * shared secret together: HKDF-SHA512 over isk || ss, salted with the
+ * session id. Both parts have a fixed length, so they are joined without a
+ * length prefix.
+ */
+export function deriveTransferKeys(isk: Uint8Array, ss: Uint8Array, sid: Uint8Array): TransferKeys {
+  if (isk.length !== ISK_BYTES || ss.length !== KEM_SHARED_SECRET_BYTES) {
+    throw new Error(
+      `key material of ${isk.length} and ${ss.length} bytes, want ${ISK_BYTES} and ${KEM_SHARED_SECRET_BYTES}`,
+    );
+  }
+  const ikm = concat(isk, ss);
   return {
-    confirm: hkdf(sha512, isk, sid, CONFIRM_INFO, 32),
-    payload: hkdf(sha512, isk, sid, PAYLOAD_INFO, 32),
+    confirm: hkdf(sha512, ikm, sid, CONFIRM_INFO, 32),
+    payload: hkdf(sha512, ikm, sid, PAYLOAD_INFO, 32),
   };
 }
 
-/** The receiver's proof that it derived the same key. */
-export function confirmationTag(key: Uint8Array, ya: Uint8Array, yb: Uint8Array): Uint8Array {
-  return hmac(sha512, key, concat(AD_RECEIVER, ya, yb)).slice(0, CONFIRMATION_TAG_BYTES);
+/**
+ * The receiver's proof that it derived the same key, over both shares, the
+ * encapsulation key and the ciphertext. Every part has a fixed length.
+ */
+export function confirmationTag(
+  key: Uint8Array,
+  ya: Uint8Array,
+  yb: Uint8Array,
+  ek: Uint8Array,
+  ct: Uint8Array,
+): Uint8Array {
+  return hmac(sha512, key, concat(AD_RECEIVER, ya, yb, ek, ct)).slice(0, CONFIRMATION_TAG_BYTES);
 }
 
 function payloadAad(sid: Uint8Array): Uint8Array {
@@ -204,15 +252,51 @@ async function sharedSecret(
   }
 }
 
-/** The sender's first leg: its CPace share, computed before the transfer exists. */
+/**
+ * The sender's first leg: its CPace share and a fresh ML-KEM-768 key pair,
+ * made before the transfer exists.
+ */
 export function createOffer(party: TransferParty): TransferOffer {
   const scalar = sampleScalar();
-  return { share: cpaceShare(generatorFor(party), scalar), scalar };
+  const kem = ml_kem768.keygen();
+  return {
+    share: cpaceShare(generatorFor(party), scalar),
+    encapsulationKey: kem.publicKey,
+    scalar,
+    decapsulationKey: kem.secretKey,
+  };
+}
+
+/**
+ * Encapsulates against the sender's key with fresh randomness, which the
+ * library draws. What is no encapsulation key closes the transfer as a
+ * mismatch: a wrong size, or a key that fails FIPS 203's check (section
+ * 7.2), which the library runs before it encapsulates.
+ */
+async function encapsulate(
+  relay: ReceiverRelay,
+  encapsulationKey: Uint8Array,
+): Promise<{ ss: Uint8Array; ciphertext: Uint8Array }> {
+  // A relay may hand on an offer without a key: a version 1 one.
+  if (encapsulationKey?.length === ENCAPSULATION_KEY_BYTES) {
+    try {
+      const { sharedSecret, cipherText } = ml_kem768.encapsulate(encapsulationKey);
+      return { ss: sharedSecret, ciphertext: cipherText };
+    } catch {
+      // Of the right size, so the library refused the key itself: one of its
+      // coefficients is not below the modulus.
+    }
+  }
+  await closeQuietly(relay, "mismatch");
+  throw new CodeMismatchError();
 }
 
 /**
  * Sender role: hands the link over only after the receiver's confirmation
- * tag proves it typed the same code.
+ * tag proves it typed the same code. A ciphertext of the wrong size is a
+ * mismatch. One changed on the way needs no check of its own: decapsulating
+ * it yields another shared secret (ML-KEM's implicit rejection), so the tag
+ * differs.
  */
 export async function sendLink(
   relay: SenderRelay,
@@ -223,27 +307,51 @@ export async function sendLink(
   linkBytes(link);
   const answer = await relay.awaitAnswer();
   const k = await sharedSecret(relay, offer.scalar, answer.share);
+  // A relay may hand on an answer without a ciphertext: a version 1 one.
+  if (answer.ciphertext?.length !== KEM_CIPHERTEXT_BYTES) {
+    await closeQuietly(relay, "mismatch");
+    throw new CodeMismatchError();
+  }
+  const ss = ml_kem768.decapsulate(answer.ciphertext, offer.decapsulationKey);
   const isk = cpaceIsk(party.sid, k, offer.share, AD_SENDER, answer.share, AD_RECEIVER);
-  const keys = deriveTransferKeys(isk, party.sid);
-  if (!equalBytes(answer.confirmation, confirmationTag(keys.confirm, offer.share, answer.share))) {
+  const keys = deriveTransferKeys(isk, ss, party.sid);
+  const tag = confirmationTag(
+    keys.confirm,
+    offer.share,
+    answer.share,
+    offer.encapsulationKey,
+    answer.ciphertext,
+  );
+  if (!equalBytes(answer.confirmation, tag)) {
     await closeQuietly(relay, "mismatch");
     throw new CodeMismatchError();
   }
   await relay.deliver(sealLink(keys.payload, party.sid, link));
 }
 
-/** Receiver role: answers the offer, proving knowledge of the code, then opens the link. */
+/**
+ * Receiver role: answers the offer, which is the sender's share and
+ * encapsulation key as the relay handed them out, proving knowledge of the
+ * code, then opens the link. An offer whose share or encapsulation key is
+ * refused is a mismatch.
+ */
 export async function receiveLink(
   relay: ReceiverRelay,
   party: TransferParty,
-  offer: Uint8Array,
+  senderShare: Uint8Array,
+  encapsulationKey: Uint8Array,
 ): Promise<string> {
   const scalar = sampleScalar();
   const share = cpaceShare(generatorFor(party), scalar);
-  const k = await sharedSecret(relay, scalar, offer);
-  const isk = cpaceIsk(party.sid, k, offer, AD_SENDER, share, AD_RECEIVER);
-  const keys = deriveTransferKeys(isk, party.sid);
-  await relay.answer({ share, confirmation: confirmationTag(keys.confirm, offer, share) });
+  const k = await sharedSecret(relay, scalar, senderShare);
+  const { ss, ciphertext } = await encapsulate(relay, encapsulationKey);
+  const isk = cpaceIsk(party.sid, k, senderShare, AD_SENDER, share, AD_RECEIVER);
+  const keys = deriveTransferKeys(isk, ss, party.sid);
+  await relay.answer({
+    share,
+    ciphertext,
+    confirmation: confirmationTag(keys.confirm, senderShare, share, encapsulationKey, ciphertext),
+  });
 
   let sealed: Uint8Array;
   try {

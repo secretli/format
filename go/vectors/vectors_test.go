@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/hkdf"
+	"crypto/mlkem"
+	"crypto/mlkem/mlkemtest"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
@@ -82,15 +84,24 @@ type vectorCase struct {
 	BundleBase64 string `json:"bundle_base64"`
 }
 
-// transferCase is one short-code transfer with fixed scalars, so that every
-// value but the sealed link's nonce is reproducible. Bytes are hex.
+// transferVersion is the version of the transfer these cases are for.
+const transferVersion = 2
+
+// transferCase is one short-code transfer with fixed scalars, a fixed
+// ML-KEM key-generation seed and fixed encapsulation randomness, so that
+// every value but the sealed link's nonce is reproducible. Bytes are hex.
 type transferCase struct {
-	Name           string          `json:"name"`
-	Code           string          `json:"code"`
-	Origin         string          `json:"origin"`
-	SID            string          `json:"sid"`
-	SenderScalar   string          `json:"sender_scalar"`
-	ReceiverScalar string          `json:"receiver_scalar"`
+	Name           string `json:"name"`
+	Version        int    `json:"version"`
+	Code           string `json:"code"`
+	Origin         string `json:"origin"`
+	SID            string `json:"sid"`
+	SenderScalar   string `json:"sender_scalar"`
+	ReceiverScalar string `json:"receiver_scalar"`
+	// KEMSeed is d || z of FIPS 203's ML-KEM.KeyGen_internal, and
+	// KEMRandomness the m of ML-KEM.Encaps_internal.
+	KEMSeed        string          `json:"kem_seed"`
+	KEMRandomness  string          `json:"kem_randomness"`
 	Link           string          `json:"link"`
 	WordListSHA256 string          `json:"word_list_sha256"`
 	Derived        transferDerived `json:"derived"`
@@ -106,6 +117,9 @@ type transferDerived struct {
 	ReceiverShare     string `json:"receiver_share"`
 	K                 string `json:"k"`
 	ISK               string `json:"isk"`
+	EK                string `json:"ek"`
+	CT                string `json:"ct"`
+	SS                string `json:"ss"`
 	ConfirmKey        string `json:"confirm_key"`
 	PayloadKey        string `json:"payload_key"`
 	Confirmation      string `json:"confirmation"`
@@ -480,7 +494,10 @@ func makeCase(t *testing.T, name string, secretByte byte, password, metaType str
 	return c
 }
 
-// deriveTransfer runs both sides of a transfer case with its fixed scalars.
+// deriveTransfer runs both sides of a transfer case with its fixed scalars,
+// seed and encapsulation randomness. mlkemtest is the standard library's
+// derandomized encapsulation for known-answer tests; the transfer itself
+// always encapsulates with fresh randomness.
 func deriveTransfer(t *testing.T, c transferCase) transferDerived {
 	t.Helper()
 	code, err := transfer.ParseCode(c.Code)
@@ -506,7 +523,19 @@ func deriveTransfer(t *testing.T, c transferCase) transferDerived {
 		t.Fatalf("the two sides derive different K: %x and %x (%v)", k, kb, err)
 	}
 	isk := cpace.ISK(sid, k, ya, []byte("sender"), yb, []byte("receiver"))
-	keys, err := transfer.SessionKeys(sid, k, ya, yb)
+	dk, err := mlkem.NewDecapsulationKey768(unhex(t, c.KEMSeed))
+	if err != nil {
+		t.Fatalf("ML-KEM key from the seed: %v", err)
+	}
+	ek := dk.EncapsulationKey().Bytes()
+	ss, ct, err := mlkemtest.Encapsulate768(dk.EncapsulationKey(), unhex(t, c.KEMRandomness))
+	if err != nil {
+		t.Fatalf("encapsulate: %v", err)
+	}
+	if got, err := dk.Decapsulate(ct); err != nil || !bytes.Equal(got, ss) {
+		t.Fatalf("the two sides derive different shared secrets: %x and %x (%v)", ss, got, err)
+	}
+	keys, err := transfer.SessionKeys(sid, k, ya, yb, ss)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,9 +547,12 @@ func deriveTransfer(t *testing.T, c transferCase) transferDerived {
 		ReceiverShare:     hex.EncodeToString(yb),
 		K:                 hex.EncodeToString(k),
 		ISK:               hex.EncodeToString(isk),
+		EK:                hex.EncodeToString(ek),
+		CT:                hex.EncodeToString(ct),
+		SS:                hex.EncodeToString(ss),
 		ConfirmKey:        hex.EncodeToString(keys.Confirm),
 		PayloadKey:        hex.EncodeToString(keys.Payload),
-		Confirmation:      hex.EncodeToString(transfer.ConfirmationTag(keys.Confirm, ya, yb)),
+		Confirmation:      hex.EncodeToString(transfer.ConfirmationTag(keys.Confirm, ya, yb, ek, ct)),
 	}
 }
 
@@ -531,6 +563,9 @@ func wordListSHA256() string {
 
 func checkTransferCase(t *testing.T, c transferCase) {
 	t.Helper()
+	if c.Version != transferVersion {
+		t.Fatalf("transfer version %d, this side speaks %d", c.Version, transferVersion)
+	}
 	if got := wordListSHA256(); got != c.WordListSHA256 {
 		t.Fatalf("word list SHA-256 = %s, other side %s", got, c.WordListSHA256)
 	}
@@ -546,7 +581,8 @@ func checkTransferCase(t *testing.T, c transferCase) {
 	}
 }
 
-// makeTransferCase fixes the session id and both scalars from a seed byte.
+// makeTransferCase fixes the session id, both scalars, the ML-KEM seed and
+// the encapsulation randomness from a seed byte.
 func makeTransferCase(t *testing.T, name, code, origin string, seed byte, link string) transferCase {
 	t.Helper()
 	sid := make([]byte, transfer.SIDSize)
@@ -559,14 +595,25 @@ func makeTransferCase(t *testing.T, name, code, origin string, seed byte, link s
 	}
 	senderScalar[cpace.ScalarSize-1] &= 0x0f
 	receiverScalar[cpace.ScalarSize-1] &= 0x0f
+	kemSeed := make([]byte, mlkem.SeedSize)
+	for i := range kemSeed {
+		kemSeed[i] = seed + 0xc0 + byte(i)
+	}
+	kemRandomness := make([]byte, 32)
+	for i := range kemRandomness {
+		kemRandomness[i] = seed + 0x20 + byte(i)
+	}
 
 	c := transferCase{
 		Name:           name,
+		Version:        transferVersion,
 		Code:           code,
 		Origin:         origin,
 		SID:            hex.EncodeToString(sid),
 		SenderScalar:   hex.EncodeToString(senderScalar),
 		ReceiverScalar: hex.EncodeToString(receiverScalar),
+		KEMSeed:        hex.EncodeToString(kemSeed),
+		KEMRandomness:  hex.EncodeToString(kemRandomness),
 		Link:           link,
 		WordListSHA256: wordListSHA256(),
 	}

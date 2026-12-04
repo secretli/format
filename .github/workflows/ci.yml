@@ -90,7 +90,7 @@ jobs:
             const code = parseCode('7-acid-rocket');
             if (!code.ok) process.exit(1);
             const offer = createOffer({ words: code.words, sid: new Uint8Array(32), origin: 'https://secretli.app' });
-            if (offer.share.length !== 32) process.exit(1);
+            if (offer.share.length !== 32 || offer.encapsulationKey.length !== 1184) process.exit(1);
             console.log('the packed package imports and round-trips in Node');
           "
 

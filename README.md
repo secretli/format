@@ -7,7 +7,7 @@ The encrypted format behind [Secretli](https://secretli.app): how a share secret
 - **TypeScript**: the package `@secretli/format` in `ts/`, attached to every release as an archive.
 - **Vectors**: each implementation encrypts fixtures that the other one's tests must decrypt. The small ones are committed under `spec/vectors`; CI regenerates large, multi-chunk ones on both sides at every run.
 
-The library is pure. It talks to no server, keeps no state, and has no dependencies beyond the crypto primitives (`golang.org/x/crypto` and `github.com/gtank/ristretto255`; `@noble/ciphers`, `@noble/curves` and `@noble/hashes`). What goes over the wire is the business of the clients that use it: the [web app](https://github.com/secretli/web) and the [command-line client](https://github.com/secretli/cli).
+The library is pure. It talks to no server, keeps no state, and has no dependencies beyond the crypto primitives (`golang.org/x/crypto` and `github.com/gtank/ristretto255`, with ML-KEM from Go's standard library; `@noble/ciphers`, `@noble/curves`, `@noble/hashes` and `@noble/post-quantum`). What goes over the wire is the business of the clients that use it: the [web app](https://github.com/secretli/web) and the [command-line client](https://github.com/secretli/cli).
 
 ## What's where
 
@@ -58,7 +58,7 @@ b, _ := bundle.Open(ctx, fetch, blobKeys, int64(len(data))) // b.Files: name, ty
 _ = b.DecryptFile(ctx, 0, os.Stdout, nil)                    // b.Decrypt reads several in one pass
 ```
 
-Handing a link over with a code runs over a relay you implement against the server's transfer API; `transfer` does the cryptography and the order of the legs:
+Handing a link over with a code runs over a relay you implement against the server's transfer API; `transfer` does the cryptography (CPace for the words, ML-KEM-768 next to it so that a recorded transfer stays closed) and the order of the legs:
 
 ```go
 import "github.com/secretli/format/go/transfer"
@@ -68,13 +68,15 @@ words, _ := transfer.RandomWords()
 sid, _ := transfer.NewSID()
 party := transfer.Party{Words: words, SID: sid, Origin: "https://secretli.app"}
 offer, _ := transfer.NewOffer(party)
-// … POST the transfer with base64url(sid) and base64url(offer.Share), get a nameplate …
+// … POST the transfer with base64url(sid), base64url(offer.Share) and
+// base64url(offer.EncapsulationKey), get a nameplate …
 fmt.Println(transfer.Code{Nameplate: nameplate, Words: words}) // 7-acid-rocket
 err := transfer.Send(ctx, senderRelay, party, offer, l.String())
 
-// Receiving: parse what was typed, claim the nameplate, get the sid and the offer.
+// Receiving: parse what was typed, claim the nameplate, get the sid and the
+// offer: the sender's share and its encapsulation key.
 code, _ := transfer.ParseCode("7 acid rocket")
-link, err := transfer.Receive(ctx, receiverRelay, transfer.Party{Words: code.Words, SID: sid, Origin: origin}, offerShare)
+link, err := transfer.Receive(ctx, receiverRelay, transfer.Party{Words: code.Words, SID: sid, Origin: origin}, offerShare, encapsulationKey)
 // errors.Is(err, transfer.ErrCodeMismatch) when the codes differed
 ```
 
@@ -86,7 +88,7 @@ The package is not on any registry. Every release carries it as an archive, and 
 pnpm add https://github.com/secretli/format/releases/download/v0.7.1/secretli-format-0.7.1.tgz
 ```
 
-From then on it is an ordinary dependency named `@secretli/format`: the lockfile pins the archive by its hash, the code imports it by name, and installs need no token. To move to a newer version, add the newer release's archive the same way. It ships as ES modules with type declarations, for browsers and Node 20 or later.
+From then on it is an ordinary dependency named `@secretli/format`: the lockfile pins the archive by its hash, the code imports it by name, and installs need no token. To move to a newer version, add the newer release's archive the same way. It ships as ES modules with type declarations, for browsers and Node 20.19 or later.
 
 ```ts
 import { KeySet, cutIntoParts, encryptStream, openBundle, planStream } from "@secretli/format";
