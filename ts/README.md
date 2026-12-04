@@ -2,7 +2,7 @@
 
 The encrypted format behind [Secretli](https://secretli.app), in TypeScript: deriving keys and tokens from a share secret, the padded metadata envelope, the bundle (one stream sealed in 64 KiB chunks), share links, and handing a link to another device with a short code.
 
-The package is pure. It talks to no server and keeps no state; encryption and decryption happen wherever the key is. Its only dependencies are [`@noble/ciphers`](https://github.com/paulmillr/noble-ciphers), [`@noble/curves`](https://github.com/paulmillr/noble-curves) and [`@noble/hashes`](https://github.com/paulmillr/noble-hashes).
+The package is pure. It talks to no server and keeps no state; encryption and decryption happen wherever the key is. Its only dependencies are [`@noble/ciphers`](https://github.com/paulmillr/noble-ciphers), [`@noble/curves`](https://github.com/paulmillr/noble-curves), [`@noble/hashes`](https://github.com/paulmillr/noble-hashes) and [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum).
 
 A Go implementation of the same format lives in the same repository, and the two are held to each other by vectors that each side encrypts and the other must decrypt. The specification both follow is [FORMAT.md](https://github.com/secretli/format/blob/main/spec/FORMAT.md).
 
@@ -14,7 +14,7 @@ The package is not on a registry. Each [release](https://github.com/secretli/for
 pnpm add https://github.com/secretli/format/releases/download/v0.7.1/secretli-format-0.7.1.tgz
 ```
 
-It ships as ES modules with type declarations, for browsers and Node 20 or later.
+It ships as ES modules with type declarations, for browsers and Node 20.19 or later.
 
 ## Use
 
@@ -58,16 +58,19 @@ const words = randomWords();
 const sid = crypto.getRandomValues(new Uint8Array(32));
 const party = { words, sid, origin: "https://secretli.app" };
 const offer = createOffer(party);
-// … open the transfer at the relay with sid and offer.share, get a nameplate …
+// … open the transfer at the relay with sid, offer.share and offer.encapsulationKey, get a nameplate …
 console.log(formatCode(nameplate, words));
 await sendLink(senderRelay, party, offer, link);
 
-// Receiving: parse the typed code, claim the nameplate, get the sid and the offer.
+// Receiving: parse the typed code, claim the nameplate, get the sid and the
+// offer: the sender's share and its encapsulation key.
 const code = parseCode("7 acid rocket");
-if (code.ok) await receiveLink(receiverRelay, { words: code.words, sid, origin }, offerShare);
+if (code.ok) {
+  await receiveLink(receiverRelay, { words: code.words, sid, origin }, offerShare, encapsulationKey);
+}
 ```
 
-`senderRelay` and `receiverRelay` implement `SenderRelay` and `ReceiverRelay` over the server's transfer API. A wrong code on either side ends in `CodeMismatchError`, and nothing is delivered.
+`senderRelay` and `receiverRelay` implement `SenderRelay` and `ReceiverRelay` over the server's transfer API. A wrong code on either side ends in `CodeMismatchError`, and nothing is delivered. The keys come from CPace, which proves the words, and from ML-KEM-768 next to it, so that a recorded transfer stays closed even if the curve is broken one day.
 
 ## License
 

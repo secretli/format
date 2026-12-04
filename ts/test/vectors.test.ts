@@ -5,6 +5,7 @@ import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha512 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 import { base64UrlDecode, base64UrlEncode } from "../src/base64";
 import {
   calculateGenerator,
@@ -72,14 +73,25 @@ interface VectorCase {
   bundle_base64: string;
 }
 
-/** One short-code transfer with fixed scalars; bytes are hex. */
+/** The version of the transfer these cases are for. */
+const TRANSFER_VERSION = 2;
+
+/**
+ * One short-code transfer with fixed scalars, a fixed ML-KEM key-generation
+ * seed and fixed encapsulation randomness; bytes are hex.
+ */
 interface TransferCase {
   name: string;
+  version: number;
   code: string;
   origin: string;
   sid: string;
   sender_scalar: string;
   receiver_scalar: string;
+  /** d || z of FIPS 203's ML-KEM.KeyGen_internal. */
+  kem_seed: string;
+  /** The m of ML-KEM.Encaps_internal. */
+  kem_randomness: string;
   link: string;
   word_list_sha256: string;
   derived: TransferDerived;
@@ -95,6 +107,9 @@ interface TransferDerived {
   receiver_share: string;
   k: string;
   isk: string;
+  ek: string;
+  ct: string;
+  ss: string;
   confirm_key: string;
   payload_key: string;
   confirmation: string;
@@ -265,7 +280,10 @@ function checkEnvelopePadding(c: VectorCase) {
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 
-/** Runs both sides of a transfer case with its fixed scalars. */
+/**
+ * Runs both sides of a transfer case with its fixed scalars, seed and
+ * encapsulation randomness. The transfer itself always draws both freshly.
+ */
 function deriveTransfer(c: Omit<TransferCase, "derived" | "sealed">): TransferDerived {
   const code = parseCode(c.code);
   if (!code.ok) throw new Error(`cannot parse ${JSON.stringify(c.code)}: ${code.error}`);
@@ -280,7 +298,14 @@ function deriveTransfer(c: Omit<TransferCase, "derived" | "sealed">): TransferDe
   const k = scalarMultVfy(senderScalar, yb);
   expect(bytesToHex(scalarMultVfy(receiverScalar, ya))).toBe(bytesToHex(k));
   const isk = cpaceIsk(sid, k, ya, utf8("sender"), yb, utf8("receiver"));
-  const keys = deriveTransferKeys(isk, sid);
+  const kem = ml_kem768.keygen(hexToBytes(c.kem_seed));
+  const ek = kem.publicKey;
+  const { cipherText: ct, sharedSecret: ss } = ml_kem768.encapsulate(
+    ek,
+    hexToBytes(c.kem_randomness),
+  );
+  expect(bytesToHex(ml_kem768.decapsulate(ct, kem.secretKey))).toBe(bytesToHex(ss));
+  const keys = deriveTransferKeys(isk, ss, sid);
   return {
     password: new TextDecoder().decode(password),
     channel_identifier: bytesToHex(ci),
@@ -289,9 +314,12 @@ function deriveTransfer(c: Omit<TransferCase, "derived" | "sealed">): TransferDe
     receiver_share: bytesToHex(yb),
     k: bytesToHex(k),
     isk: bytesToHex(isk),
+    ek: bytesToHex(ek),
+    ct: bytesToHex(ct),
+    ss: bytesToHex(ss),
     confirm_key: bytesToHex(keys.confirm),
     payload_key: bytesToHex(keys.payload),
-    confirmation: bytesToHex(confirmationTag(keys.confirm, ya, yb)),
+    confirmation: bytesToHex(confirmationTag(keys.confirm, ya, yb, ek, ct)),
   };
 }
 
@@ -299,7 +327,10 @@ function wordListSha256(): string {
   return createHash("sha256").update(TRANSFER_WORDS.join("\n")).digest("hex");
 }
 
-/** Fixes the session id and both scalars from a seed byte. */
+/**
+ * Fixes the session id, both scalars, the ML-KEM seed and the encapsulation
+ * randomness from a seed byte.
+ */
 function makeTransferCase(
   name: string,
   code: string,
@@ -312,13 +343,18 @@ function makeTransferCase(
   const receiverScalar = Uint8Array.from({ length: 32 }, (_, i) => (seed + 0x40 + i) & 0xff);
   senderScalar[31] &= 0x0f;
   receiverScalar[31] &= 0x0f;
+  const kemSeed = Uint8Array.from({ length: 64 }, (_, i) => (seed + 0xc0 + i) & 0xff);
+  const kemRandomness = Uint8Array.from({ length: 32 }, (_, i) => (seed + 0x20 + i) & 0xff);
   const inputs = {
     name,
+    version: TRANSFER_VERSION,
     code,
     origin,
     sid: bytesToHex(sid),
     sender_scalar: bytesToHex(senderScalar),
     receiver_scalar: bytesToHex(receiverScalar),
+    kem_seed: bytesToHex(kemSeed),
+    kem_randomness: bytesToHex(kemRandomness),
     link,
     word_list_sha256: wordListSha256(),
   };
@@ -331,6 +367,7 @@ function makeTransferCase(
 }
 
 function checkTransferCase(c: TransferCase) {
+  expect(c.version).toBe(TRANSFER_VERSION);
   expect(wordListSha256()).toBe(c.word_list_sha256);
   expect(deriveTransfer(c)).toEqual(c.derived);
   const sealed = hexToBytes(c.sealed);

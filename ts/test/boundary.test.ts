@@ -4,10 +4,18 @@ import path from "node:path";
 /**
  * This package is the wire format and nothing else: it may use the crypto
  * libraries and its own files, nothing more. The Go module has no dependency
- * but x/crypto and ristretto255 for the same reason.
+ * but x/crypto and ristretto255 for the same reason; its ML-KEM is the
+ * standard library's.
  */
 const FORMAT_DIR = path.resolve(__dirname, "../src");
-const ALLOWED_PACKAGES = ["@noble/ciphers/", "@noble/curves/", "@noble/hashes/"];
+// Of @noble/post-quantum only plain ML-KEM (FIPS 203): none of its hybrid
+// or other variants.
+const ALLOWED_PACKAGES = [
+  "@noble/ciphers/",
+  "@noble/curves/",
+  "@noble/hashes/",
+  "@noble/post-quantum/ml-kem.js",
+];
 
 describe("the format directory", () => {
   it("imports nothing from outside itself", () => {

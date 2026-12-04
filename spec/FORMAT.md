@@ -12,7 +12,7 @@ Two independent implementations exist on purpose. They are checked against each 
 - **Password derivation**: scrypt with N = 2^14, r = 8, p = 1, 32 bytes out.
 - **Encryption**: XChaCha20-Poly1305 with a 24-byte nonce and a 16-byte tag. Every message gets a fresh random nonce, stored in front of the ciphertext, except the chunks of a bundle, whose nonces count up from a random prefix (section 5).
 - **Integers** are big-endian: a bundle's list length and chunk numbers, and a transferred link's length.
-- **Handing over a link with a code** (section 11): CPace over ristretto255 with SHA-512, HMAC-SHA512, and HKDF-SHA512 salted with the session id.
+- **Handing over a link with a code** (section 11): CPace over ristretto255 with SHA-512, ML-KEM-768 (FIPS 203), HMAC-SHA512, and HKDF-SHA512 salted with the session id.
 
 ## 2. The share secret and what is derived from it
 
@@ -183,23 +183,27 @@ Writers read each file while they encrypt it and fail if it turns out shorter or
 }
 ```
 
-Next to `cases`, each file holds `transfer`: handovers with a code (section 11) whose session id and both scalars are fixed, so that everything but the sealed link's nonce is reproducible. Bytes are lower-case hex:
+Next to `cases`, each file holds `transfer`: handovers with a code (section 11) whose session id, both scalars, the ML-KEM key-generation seed and the encapsulation randomness are fixed, so that everything but the sealed link's nonce is reproducible. Bytes are lower-case hex:
 
 ```json
 {
   "transfer": [
     {
       "name": "typed",
+      "version": 2,
       "code": "  42 Zucch.YOYO ",
       "origin": "http://localhost:8080",
       "sid": "<32 bytes>",
       "sender_scalar": "<32 bytes, little-endian>",
       "receiver_scalar": "<32 bytes, little-endian>",
+      "kem_seed": "<64 bytes, d || z of FIPS 203's ML-KEM.KeyGen_internal>",
+      "kem_randomness": "<32 bytes, the m of ML-KEM.Encaps_internal>",
       "link": "http://localhost:8080/s#…",
       "word_list_sha256": "e298b97f…",
       "derived": {
         "password": "zucchini-yoyo", "channel_identifier": "…", "generator": "…",
         "sender_share": "…", "receiver_share": "…", "k": "…", "isk": "…",
+        "ek": "<1184 bytes>", "ct": "<1088 bytes>", "ss": "<32 bytes>",
         "confirm_key": "…", "payload_key": "…", "confirmation": "…"
       },
       "sealed": "<the delivery leg>"
@@ -208,7 +212,7 @@ Next to `cases`, each file holds `transfer`: handovers with a code (section 11) 
 }
 ```
 
-A reader parses the code as typed, runs both sides with the given scalars, expects every derived value, and opens `sealed` with its own `payload_key` to find `link`.
+A reader parses the code as typed, runs both sides with the given scalars, generates the key pair from `kem_seed`, encapsulates against it with `kem_randomness`, decapsulates `ct` again, expects every derived value, and opens `sealed` with its own `payload_key` to find `link`. `version` is the transfer's, and a reader refuses a case of another one. The fixed seed and randomness are for these vectors alone: in a transfer both are always drawn freshly, and Go offers encapsulation with given randomness only to tests (`crypto/mlkem/mlkemtest`).
 
 `password` is empty for a secret without one, and `password_blob_token` then equals `blob_token`. `generated` content comes from xorshift32: with a 32-bit state `x` starting at `seed`, each byte is the low byte of `x` after `x ^= x << 13; x ^= x >> 17; x ^= x << 5` (unsigned 32-bit arithmetic). It lets the vectors cover multi-chunk files without storing megabytes of plaintext.
 
@@ -227,9 +231,11 @@ go test ./go/vectors -run TestWritesGoVectors -args -write-vectors=../../spec/ve
 
 ## 11. Handing a link over with a code
 
-A link can reach another device as a short code read aloud or typed, such as `7-acid-rocket`, instead of the link itself. The two devices run a password-authenticated key exchange through the server's relay with the code's words as the password, and the sender hands the link over only once the receiver has proved it typed the same words. The relay carries public values and one fixed-size ciphertext; it never learns the words or the link.
+A link can reach another device as a short code read aloud or typed, such as `7-acid-rocket`, instead of the link itself. The two devices run a password-authenticated key exchange through the server's relay with the code's words as the password, and next to it a post-quantum key encapsulation; the sender hands the link over only once the receiver has proved it typed the same words. The relay carries public values and the sealed link, which is always of one size; it never learns the words or the link.
 
-The exchange is **CPace** as specified in draft-irtf-cfrg-cpace-21, over ristretto255 with SHA-512 (CPACE-RISTR255-SHA512), in the initiator-responder setting with the sender as initiator. Implementations must reproduce the test vectors of the draft's appendix B.3; both here do (`cpace/cpace_test.go`, `ts/test/cpace.test.ts`).
+The password-authenticated exchange is **CPace** as specified in draft-irtf-cfrg-cpace-21, over ristretto255 with SHA-512 (CPACE-RISTR255-SHA512), in the initiator-responder setting with the sender as initiator. Implementations must reproduce the test vectors of the draft's appendix B.3; both here do (`cpace/cpace_test.go`, `ts/test/cpace.test.ts`). The encapsulation is **ML-KEM-768** as specified in FIPS 203, unmodified and from a maintained library: `crypto/mlkem` of Go's standard library and `@noble/post-quantum`.
+
+This is **version 2** of the transfer. Version 1 was CPace alone, under a channel identifier and key labels of its own; the two do not interoperate, and nothing here speaks version 1 any more.
 
 ### 11.1 The code
 
@@ -254,37 +260,51 @@ The inputs to CPace:
 | input | value |
 |---|---|
 | `PRS`, the password | UTF-8 of `word1 + "-" + word2`: the two words, never the nameplate |
-| `CI`, the channel identifier | UTF-8 of `"secretli-transfer-v1 " + origin`, the origin as in links (`https://secretli.app`: scheme, host and any port, no trailing slash), so a run is bound to this protocol version and to one server |
+| `CI`, the channel identifier | UTF-8 of `"secretli-transfer-v2 ristretto255+mlkem768 " + origin`, the origin as in links (`https://secretli.app`: scheme, host and any port, no trailing slash), so a run is bound to this protocol version, its two primitives and one server |
 | `sid`, the session id | 32 random bytes the sender draws; `base64url(sid)` is also the transfer's id at the relay |
 | `ADa`, `ADb` | `"sender"` and `"receiver"` |
 
-Following the draft:
+CPace runs exactly as the draft has it; the encapsulation below is no part of its transcript. Following the draft:
 
 - **Generator**: `g` is ristretto255's element derivation (the one-way map of RFC 9496, section 4.3.4) applied to `SHA-512(generator_string("CPaceRistretto255", PRS, CI, sid))`, where `generator_string` is `lv_cat(DSI, PRS, zero padding, CI, sid)` with as many zero bytes as fill the first 128-byte SHA-512 block, and `lv_cat` prefixes each part with its length, LEB128-encoded.
 - **Shares**: each side draws a scalar `y` as 32 random bytes, read little-endian, with the top four bits of the last byte cleared (redrawing zero), and sends `Y = y·g` as its 32-byte encoding. The sender's share is `Ya`, the receiver's `Yb`.
 - **Shared point**: `K = scalar_mult_vfy(y, X)` for the other side's share `X`: decode `X`, refusing anything that is not a canonical encoding, multiply, and refuse the neutral element. A refused share is a mismatch.
 - **Session key**: `ISK = SHA-512(lv_cat("CPaceRistretto255_ISK", sid, K) || lv_cat(Ya, ADa) || lv_cat(Yb, ADb))`.
 
-From `ISK`, with HKDF-SHA512 salted with `sid` (not the zero salt of section 1):
+**The encapsulation.** The sender generates an ML-KEM-768 key pair for this transfer alone and sends the encapsulation key `ek` (1,184 bytes) along with `Ya`. The receiver checks `ek` as FIPS 203 requires of an encapsulation key (section 7.2: its length, and that decoding its coefficients and encoding them again gives the same bytes, so that each is below the modulus), encapsulates against it with fresh randomness, keeps ML-KEM's shared secret `ss` (32 bytes; the encapsulation's output, not the share secret of section 2) and sends the ciphertext `ct` (1,088 bytes) along with `Yb`. The sender checks the length of `ct` and decapsulates it to `ss`.
+
+An `ek` or a `ct` of another length is a mismatch, like a refused share, and so is an `ek` that fails the check. A `ct` that was changed on the way needs no check of its own: decapsulating it yields another `ss` and no error (FIPS 203's implicit rejection), so the confirmation fails. The decapsulation key never leaves the sender, and is dropped when the transfer ends.
+
+From `ISK || ss`, 64 bytes and 32, both of fixed length and so joined without a length prefix, with HKDF-SHA512 salted with `sid` (not the zero salt of section 1):
 
 | value | derivation |
 |---|---|
-| `confirm_key` | `HKDF-SHA512(ISK, salt = sid, info = "secretli transfer v1 confirm", 32 bytes)` |
-| `payload_key` | `HKDF-SHA512(ISK, salt = sid, info = "secretli transfer v1 payload", 32 bytes)` |
-| `confirmation` | the first 32 bytes of `HMAC-SHA512(confirm_key, "receiver" \|\| Ya \|\| Yb)` |
+| `confirm_key` | `HKDF-SHA512(ISK \|\| ss, salt = sid, info = "secretli transfer v2 confirm", 32 bytes)` |
+| `payload_key` | `HKDF-SHA512(ISK \|\| ss, salt = sid, info = "secretli transfer v2 payload", 32 bytes)` |
+| `confirmation` | the first 32 bytes of `HMAC-SHA512(confirm_key, "receiver" \|\| Ya \|\| Yb \|\| ek \|\| ct)` |
+
+Every part of the confirmation's message has a fixed length, so it needs no length prefixes either.
 
 The link travels **sealed**: a 512-byte plaintext holding the length of the link's UTF-8 bytes as a two-byte big-endian integer, those bytes, and zeros to the end, so a link may be at most 510 bytes; sealed as `nonce (24 random bytes) || XChaCha20-Poly1305(payload_key, nonce, plaintext, AAD = sid || "payload")`. It is always 552 bytes, so the relay cannot tell a link from an owner link by its length. A reader refuses any other size, a ciphertext that does not open and a length above 510, all as a mismatch.
 
 ### 11.3 The legs
 
-1. **Offer.** The sender draws `sid` and two words, computes `Ya`, and opens a transfer with `base64url(sid)` and `base64url(Ya)`. The relay replies with a nameplate, and the sender shows the code.
-2. **Answer.** The receiver parses the code, claims the nameplate, and gets `sid` (as the transfer id) and `Ya`. It computes `Yb`, `K`, `ISK` and the keys, and posts `Yb` and `confirmation`.
-3. **Delivery.** The sender computes `K` from `Yb` and the keys, and compares the confirmation in constant time. If `Yb` is refused or the confirmation differs, it closes the transfer as a mismatch and delivers nothing. Otherwise it posts the sealed link, which ends the transfer, and the receiver opens it with `payload_key`. A receiver whose transfer is closed as a mismatch, or whose sealed link does not open, reports that the code did not match.
+1. **Offer.** The sender draws `sid` and two words, computes `Ya`, generates the key pair, and opens a transfer with `base64url(sid)`, `base64url(Ya)` and `base64url(ek)`. The relay replies with a nameplate, and the sender shows the code.
+2. **Answer.** The receiver parses the code, claims the nameplate, and gets `sid` (as the transfer id), `Ya` and `ek`. If `Ya` is refused or `ek` fails its check, it closes the transfer as a mismatch and answers nothing. Otherwise it computes `Yb` and `K`, encapsulates, derives `ISK` and the keys, and posts `Yb`, `ct` and `confirmation`.
+3. **Delivery.** The sender computes `K` from `Yb`, decapsulates `ct`, derives the keys, and compares the confirmation in constant time. If `Yb` is refused, `ct` has the wrong length or the confirmation differs, it closes the transfer as a mismatch and delivers nothing. Otherwise it posts the sealed link, which ends the transfer, and the receiver opens it with `payload_key`. A receiver whose transfer is closed as a mismatch, or whose sealed link does not open, reports that the code did not match.
 
 The sender learns from the confirmation that the receiver knows the words before anything secret leaves it; the receiver learns that the sender knew them when the link opens, since only a holder of the words can derive `payload_key`. Everything goes over the wire as unpadded base64url.
 
-The relay is the server's (`/api/v1/transfers`: open, claim by nameplate, each leg written once and long-polled for, close with a reason of `cancelled` or `mismatch`; a transfer lives ten minutes). Its API is the server's contract and not part of this format; nothing above depends on how it stores or forwards the legs.
+An implementation never falls back to version 1: an offer without `ek` and an answer without `ct` are a mismatch, whatever else they hold.
+
+The relay is the server's (`/api/v1/transfers`: open, claim by nameplate, each leg written once and long-polled for, close with a reason of `cancelled` or `mismatch`; a transfer lives ten minutes). Its API is the server's contract and not part of this format; nothing above depends on how it stores or forwards the legs. It knows which version a transfer has, and tells a client of another one to update before the claim is spent.
+
+### 11.4 What the two exchanges protect
+
+- **Someone who records a transfer**, the relay or whoever breaks the TLS around it, holds `Ya`, `Yb`, `ek`, `ct`, the confirmation and the sealed link. To read the link later they must break both exchanges: ML-KEM-768 for `ss`, and discrete logarithms on ristretto255 for `ISK`, the latter along with a search through the 1.7 million codes. Breaking the curve alone, with a quantum computer or without one, does not even let them test a guessed code against the recording, because `confirm_key` and `payload_key` depend on `ss` too.
+- **Someone who takes part**, by claiming the nameplate or by sitting between the two devices, still needs the words, with one try per transfer, or a break of the curve quick enough to use while the sender still waits. ML-KEM adds nothing against them: the encapsulation is not authenticated, so whoever sits in the middle can put their own `ek` in place of the sender's and know `ss`. How long the sender waits is the relay's to say: a transfer's ten minutes, which the relay itself, or whoever stands in for it toward the sender, need not keep.
+- **That the other side knows the words** rests on CPace alone. The confirmation and the sealed link prove it exactly as far as CPace does.
 
 ## 12. Changing the format
 
-Bump what changes: `v2` in the envelope, the bundle's version (`stream:v3` in its AAD), the derivation prefix, the `v1` in the transfer's channel identifier and key labels. Keep reading the old form for as long as old secrets can exist: seven days, the longest lifetime, after the last writer stopped making it. What readers ignore needs no bump: an unknown field in the file list, or the spaces after the envelope's JSON. Change both implementations and both vector files, and update this document, in the same change.
+Bump what changes: `v2` in the envelope, the bundle's version (`stream:v3` in its AAD), the derivation prefix, the `v2` in the transfer's channel identifier and key labels. Keep reading the old form for as long as old secrets can exist: seven days, the longest lifetime, after the last writer stopped making it. A transfer lives ten minutes and both sides must speak the same version, so it has no old form to keep reading: the relay tells an outdated client to update (section 11.3). What readers ignore needs no bump: an unknown field in the file list, or the spaces after the envelope's JSON. Change both implementations and both vector files, and update this document, in the same change.
