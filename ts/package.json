@@ -11,7 +11,7 @@
   },
   "homepage": "https://github.com/secretli/format#readme",
   "type": "module",
-  "packageManager": "pnpm@12.18.0",
+  "packageManager": "pnpm@12.26.0",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -44,7 +44,7 @@
     "@noble/post-quantum": "^0.7.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.5",
+    "@biomejs/biome": "2.6.10",
     "@types/node": "^26.0.0",
     "typescript": "^7.0.0",
     "vitest": "^5.0.0"
