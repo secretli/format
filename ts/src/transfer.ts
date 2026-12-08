@@ -277,7 +277,7 @@ async function encapsulate(
   relay: ReceiverRelay,
   encapsulationKey: Uint8Array,
 ): Promise<{ ss: Uint8Array; ciphertext: Uint8Array }> {
-  // A relay may hand on an offer without a key: a version 1 one.
+  // A relay may hand on an offer without a key, as one of version 1 was.
   if (encapsulationKey?.length === ENCAPSULATION_KEY_BYTES) {
     try {
       const { sharedSecret, cipherText } = ml_kem768.encapsulate(encapsulationKey);
@@ -307,7 +307,8 @@ export async function sendLink(
   linkBytes(link);
   const answer = await relay.awaitAnswer();
   const k = await sharedSecret(relay, offer.scalar, answer.share);
-  // A relay may hand on an answer without a ciphertext: a version 1 one.
+  // A relay may hand on an answer without a ciphertext, as one of version 1
+  // was.
   if (answer.ciphertext?.length !== KEM_CIPHERTEXT_BYTES) {
     await closeQuietly(relay, "mismatch");
     throw new CodeMismatchError();
