@@ -297,7 +297,7 @@ The sender learns from the confirmation that the receiver knows the words before
 
 An implementation never falls back to version 1: an offer without `ek` and an answer without `ct` are a mismatch, whatever else they hold.
 
-The relay is the server's (`/api/v1/transfers`: open, claim by nameplate, each leg written once and long-polled for, close with a reason of `cancelled` or `mismatch`; a transfer lives ten minutes). Its API is the server's contract and not part of this format; nothing above depends on how it stores or forwards the legs. It knows which version a transfer has, and tells a client of another one to update before the claim is spent.
+The relay is the server's (`/api/v1/transfers`: open, claim by nameplate, each leg written once and long-polled for, close with a reason of `cancelled` or `mismatch`; a transfer lives ten minutes). Its API is the server's contract and not part of this format; nothing above depends on how it stores or forwards the legs. Opening and claiming a transfer name the version; a client that names none, or another one, is told to update before the claim is spent.
 
 ### 11.4 What the two exchanges protect
 
