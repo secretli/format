@@ -14,6 +14,18 @@ linters:
     - errorlint
     - bodyclose
     - noctx
+    - bidichk # dangerous Unicode bidi characters
+    - durationcheck # multiplying two time.Durations
+    - nilerr # returning nil after checking err != nil
+    - nolintlint # every //nolint names a linter, says why, and still suppresses something
+    - usestdlibvars # http.StatusNoContent instead of 204
+  settings:
+    govet:
+      enable:
+        - nilness
+    nolintlint:
+      require-explanation: true
+      require-specific: true
   exclusions:
     rules:
       - path: _test\.go
@@ -21,3 +33,11 @@ linters:
           - errcheck
           - gosec
           - noctx
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    gofmt:
+      simplify: true
