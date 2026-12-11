@@ -68,10 +68,7 @@ func FuzzOpen(f *testing.F) {
 			if start < 0 || start > int64(len(data)) {
 				return nil, nil
 			}
-			to := end + 1
-			if to > int64(len(data)) {
-				to = int64(len(data))
-			}
+			to := min(end+1, int64(len(data)))
 			return data[start:to], nil
 		}
 		b, err := Open(context.Background(), fetch, ks, size)
