@@ -6,6 +6,7 @@
     "group:allNonMajor"
   ],
   "timezone": "Europe/Berlin",
+  "postUpdateOptions": ["gomodTidy"],
   "customManagers": [
     {
       "customType": "regex",
