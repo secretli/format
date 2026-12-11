@@ -1,6 +1,6 @@
 module github.com/secretli/format
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/gtank/ristretto255 v0.2.0
