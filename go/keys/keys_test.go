@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -21,11 +23,11 @@ func fixedSecret(t *testing.T) string {
 }
 
 func TestDerivationIsDeterministicAndShaped(t *testing.T) {
-	a, err := FromShareSecret(fixedSecret(t), "")
+	a, err := FromShareSecret(fixedSecret(t), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := FromShareSecret(fixedSecret(t), "")
+	b, err := FromShareSecret(fixedSecret(t), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,11 +47,11 @@ func TestDerivationIsDeterministicAndShaped(t *testing.T) {
 }
 
 func TestPasswordChangesOnlyTheBlobSide(t *testing.T) {
-	plain, err := FromShareSecret(fixedSecret(t), "")
+	plain, err := FromShareSecret(fixedSecret(t), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	withPassword, err := FromShareSecret(fixedSecret(t), "correct horse")
+	withPassword, err := FromShareSecret(fixedSecret(t), "correct horse", PasswordKDFScrypt14)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +62,7 @@ func TestPasswordChangesOnlyTheBlobSide(t *testing.T) {
 	if ep.BlobToken == ew.BlobToken {
 		t.Error("the blob token must depend on the password")
 	}
-	other, err := FromShareSecret(fixedSecret(t), "wrong horse")
+	other, err := FromShareSecret(fixedSecret(t), "wrong horse", PasswordKDFScrypt14)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,11 +75,11 @@ func TestPasswordChangesOnlyTheBlobSide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	applied, err := generated.WithPassword("pw")
+	applied, err := generated.WithPassword("pw", PasswordKDFScrypt14)
 	if err != nil {
 		t.Fatal(err)
 	}
-	derived, err := FromShareSecret(generated.Encoded().ShareSecret, "pw")
+	derived, err := FromShareSecret(generated.Encoded().ShareSecret, "pw", PasswordKDFScrypt14)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,13 +109,13 @@ func TestGenerateDrawsFreshSecrets(t *testing.T) {
 }
 
 func TestRejectsMaterialOfTheWrongLength(t *testing.T) {
-	if _, err := FromShareSecret(base64.RawURLEncoding.EncodeToString(make([]byte, 31)), ""); !errors.Is(err, ErrInvalidShareSecret) {
+	if _, err := FromShareSecret(base64.RawURLEncoding.EncodeToString(make([]byte, 31)), "", ""); !errors.Is(err, ErrInvalidShareSecret) {
 		t.Errorf("31 bytes: err = %v, want ErrInvalidShareSecret", err)
 	}
-	if _, err := FromShareSecret("not base64!", ""); !errors.Is(err, ErrInvalidShareSecret) {
+	if _, err := FromShareSecret("not base64!", "", ""); !errors.Is(err, ErrInvalidShareSecret) {
 		t.Errorf("garbage: err = %v, want ErrInvalidShareSecret", err)
 	}
-	ks, err := FromShareSecret(fixedSecret(t), "")
+	ks, err := FromShareSecret(fixedSecret(t), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,11 +133,11 @@ func TestRejectsMaterialOfTheWrongLength(t *testing.T) {
 }
 
 func TestMetaEnvelopeRoundTrip(t *testing.T) {
-	ks, err := FromShareSecret(fixedSecret(t), "")
+	ks, err := FromShareSecret(fixedSecret(t), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	meta := Meta{Type: "bundle", PasswordProtected: true}
+	meta := Meta{Type: "bundle", PasswordProtected: true, PasswordKDF: CurrentPasswordKDF}
 	envelope, err := ks.EncryptMeta(meta)
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +154,7 @@ func TestMetaEnvelopeRoundTrip(t *testing.T) {
 		t.Errorf("meta = %+v, want %+v", got, meta)
 	}
 
-	other, err := FromShareSecret(base64.RawURLEncoding.EncodeToString(make([]byte, 32)), "")
+	other, err := FromShareSecret(base64.RawURLEncoding.EncodeToString(make([]byte, 32)), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,13 +176,148 @@ func TestMetaEnvelopeRoundTrip(t *testing.T) {
 	if _, err := ks.DecryptMeta("v1$a$b"); !errors.Is(err, ErrInvalidEnvelope) {
 		t.Errorf("old version: err = %v, want ErrInvalidEnvelope", err)
 	}
-	if _, err := ks.DecryptMeta("v2$short$" + parts[2]); !errors.Is(err, ErrInvalidEnvelope) {
-		t.Errorf("short nonce: err = %v, want ErrInvalidEnvelope", err)
+	for _, version := range []string{"v2", "v3"} {
+		if _, err := ks.DecryptMeta(version + "$short$" + parts[2]); !errors.Is(err, ErrInvalidEnvelope) {
+			t.Errorf("%s, short nonce: err = %v, want ErrInvalidEnvelope", version, err)
+		}
 	}
 }
 
-// openMeta returns an envelope's plaintext, padding included.
-func openMeta(t *testing.T, ks *KeySet, envelope string) []byte {
+func TestEncryptMetaWritesOnlyTheCurrentKDF(t *testing.T) {
+	ks, err := FromShareSecret(fixedSecret(t), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A writer need not name it.
+	envelope, err := ks.EncryptMeta(Meta{Type: "text", PasswordProtected: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"type":"text","password_protected":true}`
+	if got := strings.TrimRight(string(openMeta(t, ks, "v2", envelope)), " "); got != want {
+		t.Errorf("JSON = %s, want %s", got, want)
+	}
+	for _, meta := range []Meta{
+		{Type: "text", PasswordProtected: true, PasswordKDF: PasswordKDFScrypt17},
+		{Type: "text", PasswordProtected: true, PasswordKDF: "scrypt-18"},
+		{Type: "text", PasswordKDF: CurrentPasswordKDF},
+	} {
+		if envelope, err := ks.EncryptMeta(meta); err == nil {
+			t.Errorf("%+v: written as %s, want an error", meta, envelope)
+		}
+	}
+}
+
+func TestAPasswordNeedsAKnownKDF(t *testing.T) {
+	ks, err := FromShareSecret(fixedSecret(t), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The last one would take a petabyte if its number were used.
+	for _, kdf := range []PasswordKDF{"", "scrypt", "scrypt-18", "scrypt-40"} {
+		if _, err := FromShareSecret(fixedSecret(t), "pw", kdf); !errors.Is(err, ErrUnknownPasswordKDF) {
+			t.Errorf("FromShareSecret with %q: err = %v, want ErrUnknownPasswordKDF", kdf, err)
+		}
+		if _, err := ks.WithPassword("pw", kdf); !errors.Is(err, ErrUnknownPasswordKDF) {
+			t.Errorf("WithPassword with %q: err = %v, want ErrUnknownPasswordKDF", kdf, err)
+		}
+	}
+	// A sender passes its password on whether there is one or not.
+	same, err := ks.WithPassword("", CurrentPasswordKDF)
+	if err != nil || same.Encoded() != ks.Encoded() {
+		t.Errorf("an empty password: %v, want the same keys", err)
+	}
+}
+
+// envelopeVectors is spec/vectors/envelopes.json: metadata envelopes and what
+// a reader must make of them. The TypeScript reader's tests read the same
+// file. sealMeta seals the envelope of a new case.
+type envelopeVectors struct {
+	ShareSecret string `json:"share_secret"`
+	Password    string `json:"password"`
+	Cases       []struct {
+		Name              string `json:"name"`
+		Envelope          string `json:"envelope"`
+		SealedAs          string `json:"sealed_as"`
+		JSON              string `json:"json"`
+		Refused           string `json:"refused"`
+		Type              string `json:"type"`
+		PasswordProtected bool   `json:"password_protected"`
+		BlobToken         string `json:"blob_token"`
+	} `json:"cases"`
+}
+
+func TestDecryptMetaFollowsTheEnvelopeVectors(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "spec", "vectors", "envelopes.json"))
+	if err != nil {
+		t.Fatalf("read envelope vectors: %v", err)
+	}
+	var vectors envelopeVectors
+	if err := json.Unmarshal(data, &vectors); err != nil {
+		t.Fatalf("parse envelope vectors: %v", err)
+	}
+	if len(vectors.Cases) == 0 {
+		t.Fatal("no envelope vectors")
+	}
+	ks, err := FromShareSecret(vectors.ShareSecret, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusals := map[string]error{
+		"does_not_open":        ErrDecrypt,
+		"unknown_password_kdf": ErrUnknownPasswordKDF,
+		"invalid":              ErrInvalidEnvelope,
+	}
+	for _, c := range vectors.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			// The file says what is in the envelope; hold it to that.
+			if got := strings.TrimRight(string(openMeta(t, ks, c.SealedAs, c.Envelope)), " "); got != c.JSON {
+				t.Errorf("sealed JSON = %s, want %s", got, c.JSON)
+			}
+			meta, err := ks.DecryptMeta(c.Envelope)
+			if c.Refused != "" {
+				want, ok := refusals[c.Refused]
+				if !ok {
+					t.Fatalf("no such refusal: %q", c.Refused)
+				}
+				if !errors.Is(err, want) {
+					t.Errorf("got %+v, %v; want %v", meta, err, want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if meta.Type != c.Type || meta.PasswordProtected != c.PasswordProtected {
+				t.Errorf("meta = %+v, want type %s, password_protected %t", meta, c.Type, c.PasswordProtected)
+			}
+			password := ""
+			if meta.PasswordProtected {
+				password = vectors.Password
+			}
+			blob, err := FromShareSecret(vectors.ShareSecret, password, meta.PasswordKDF)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := blob.Encoded().BlobToken; got != c.BlobToken {
+				t.Errorf("blob token = %s with %q, want %s", got, meta.PasswordKDF, c.BlobToken)
+			}
+		})
+	}
+}
+
+// metaAADSuffix is what follows the public id in an envelope's AAD, written
+// out here rather than taken from the code under test.
+func metaAADSuffix(version string) string {
+	if version == "v2" {
+		return "meta"
+	}
+	return "meta:" + version
+}
+
+// openMeta returns an envelope's plaintext, padding included. version is the
+// one it was sealed as, whatever its label says.
+func openMeta(t *testing.T, ks *KeySet, version, envelope string) []byte {
 	t.Helper()
 	parts := strings.Split(envelope, "$")
 	nonce, err := base64.RawURLEncoding.DecodeString(parts[1])
@@ -195,31 +332,32 @@ func openMeta(t *testing.T, ks *KeySet, envelope string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plaintext, err := aead.Open(nil, nonce, ciphertext, ks.metaAAD())
+	plaintext, err := aead.Open(nil, nonce, ciphertext, append(bytes.Clone(ks.publicID), metaAADSuffix(version)...))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return plaintext
 }
 
-// sealMeta seals any plaintext as an envelope, as older writers did.
-func sealMeta(t *testing.T, ks *KeySet, plaintext string) string {
+// sealMeta seals any plaintext as an envelope, as older writers did and ones
+// that broke the format would.
+func sealMeta(t *testing.T, ks *KeySet, version, plaintext string) string {
 	t.Helper()
 	nonce := make([]byte, NonceLength)
 	aead, err := chacha20poly1305.NewX(ks.metaKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ciphertext := aead.Seal(nil, nonce, []byte(plaintext), ks.metaAAD())
-	return "v2$" + base64.RawURLEncoding.EncodeToString(nonce) + "$" + base64.RawURLEncoding.EncodeToString(ciphertext)
+	ciphertext := aead.Seal(nil, nonce, []byte(plaintext), append(bytes.Clone(ks.publicID), metaAADSuffix(version)...))
+	return version + "$" + base64.RawURLEncoding.EncodeToString(nonce) + "$" + base64.RawURLEncoding.EncodeToString(ciphertext)
 }
 
 func TestMetaEnvelopeIsPadded(t *testing.T) {
-	ks, err := FromShareSecret(fixedSecret(t), "")
+	ks, err := FromShareSecret(fixedSecret(t), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, meta := range []Meta{{Type: "text"}, {Type: "bundle", PasswordProtected: true}} {
+	for _, meta := range []Meta{{Type: "text"}, {Type: "bundle", PasswordProtected: true, PasswordKDF: CurrentPasswordKDF}} {
 		envelope, err := ks.EncryptMeta(meta)
 		if err != nil {
 			t.Fatal(err)
@@ -229,8 +367,8 @@ func TestMetaEnvelopeIsPadded(t *testing.T) {
 		if len(envelope) != 740 {
 			t.Errorf("%+v: envelope is %d characters, want 740", meta, len(envelope))
 		}
-		plaintext := openMeta(t, ks, envelope)
-		encoded, err := json.Marshal(meta)
+		plaintext := openMeta(t, ks, "v2", envelope)
+		encoded, err := json.Marshal(Meta{Type: meta.Type, PasswordProtected: meta.PasswordProtected})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -250,7 +388,7 @@ func TestMetaPaddingIsBounded(t *testing.T) {
 			t.Errorf("metaPaddedLength(%d) = %d, want %d", c.n, got, c.want)
 		}
 	}
-	ks, err := FromShareSecret(fixedSecret(t), "")
+	ks, err := FromShareSecret(fixedSecret(t), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +401,7 @@ func TestMetaPaddingIsBounded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := len(openMeta(t, ks, envelope)); got != c.plaintext {
+		if got := len(openMeta(t, ks, "v2", envelope)); got != c.plaintext {
 			t.Errorf("type of %d: plaintext %d bytes, want %d", c.typeLength, got, c.plaintext)
 		}
 		// Only text and bundle are types a reader accepts (FORMAT.md section 4).
@@ -281,40 +419,24 @@ func TestMetaPaddingIsBounded(t *testing.T) {
 }
 
 func TestOldAndOddEnvelopesStillOpen(t *testing.T) {
-	ks, err := FromShareSecret(fixedSecret(t), "")
+	ks, err := FromShareSecret(fixedSecret(t), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for plaintext, want := range map[string]Meta{
-		// Unpadded, with the name envelopes carried before version 3.
-		`{"type":"bundle","password_protected":true,"bundle_name":"Secretli bundle (2 files)"}`: {Type: "bundle", PasswordProtected: true},
+		// Unpadded, with the name old envelopes carried.
+		`{"type":"bundle","password_protected":true,"bundle_name":"Secretli bundle (2 files)"}`: {Type: "bundle", PasswordProtected: true, PasswordKDF: PasswordKDFScrypt14},
 		`{"type":"text","password_protected":false}`:                                            {Type: "text"},
-		"{\"type\":\"text\",\"password_protected\":true} \t\r\n  ":                              {Type: "text", PasswordProtected: true},
-		`{"password_protected":true,"later":[1,2],"type":"bundle"}` + strings.Repeat(" ", 600):  {Type: "bundle", PasswordProtected: true},
+		"{\"type\":\"text\",\"password_protected\":true} \t\r\n  ":                              {Type: "text", PasswordProtected: true, PasswordKDF: PasswordKDFScrypt14},
+		`{"password_protected":true,"later":[1,2],"type":"bundle"}` + strings.Repeat(" ", 600):  {Type: "bundle", PasswordProtected: true, PasswordKDF: PasswordKDFScrypt14},
 	} {
-		got, err := ks.DecryptMeta(sealMeta(t, ks, plaintext))
+		got, err := ks.DecryptMeta(sealMeta(t, ks, "v2", plaintext))
 		if err != nil || got != want {
 			t.Errorf("%q: got %+v (%v), want %+v", plaintext, got, err, want)
 		}
 	}
-	if _, err := ks.DecryptMeta(sealMeta(t, ks, `{"type":"text"} x`)); !errors.Is(err, ErrInvalidEnvelope) {
+	if _, err := ks.DecryptMeta(sealMeta(t, ks, "v2", `{"type":"text"} x`)); !errors.Is(err, ErrInvalidEnvelope) {
 		t.Errorf("trailing garbage: err = %v, want ErrInvalidEnvelope", err)
-	}
-
-	// Written by the TypeScript implementation before envelopes were padded,
-	// for the share secret 00 01 … 1f.
-	pinned, err := FromShareSecret("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for envelope, want := range map[string]Meta{
-		"v2$QuBjEhrsGr3pvv9wRhlIac_NN4EVXt54$VE557SnLoKMsmPeMqQY5RT5MvzPF19Zfm3REcqH4hIoNaG9xCWQ4_J2X9o0EYPdUgFnpzE3Dc6MW6LVaFKP4I-Bu9diGeUB9pdJ9dQw4PWNO75NB23qMuOp2jl793KocSRohka4": {Type: "bundle", PasswordProtected: true},
-		"v2$Gbc53Ya5NjqescrUcUjlQyNNXAwRb9Hv$yXIUTdkte_qyeIdL5CN_DFfIngBMB-VoWLgYfDgYSJ6qxsPKqOZSe034Bb8anvoGpbPOAdHvFlqSae2O_fnilbrUYRp9A471Cb5PO25p3NjbtiRO9A":                      {Type: "text"},
-	} {
-		got, err := pinned.DecryptMeta(envelope)
-		if err != nil || got != want {
-			t.Errorf("pinned envelope: got %+v (%v), want %+v", got, err, want)
-		}
 	}
 }
 
@@ -350,7 +472,7 @@ func TestChunkNonceLayout(t *testing.T) {
 }
 
 func TestChunksAreBoundToTheirPlace(t *testing.T) {
-	ks, err := FromShareSecret(fixedSecret(t), "")
+	ks, err := FromShareSecret(fixedSecret(t), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +513,7 @@ func TestChunksAreBoundToTheirPlace(t *testing.T) {
 			t.Errorf("%s: err = %v, want ErrDecrypt", name, err)
 		}
 	}
-	other, err := FromShareSecret(base64.RawURLEncoding.EncodeToString(make([]byte, 32)), "")
+	other, err := FromShareSecret(base64.RawURLEncoding.EncodeToString(make([]byte, 32)), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,10 +523,12 @@ func TestChunksAreBoundToTheirPlace(t *testing.T) {
 }
 
 func TestDecryptMetaAcceptsOnlyTheEnvelopesShape(t *testing.T) {
-	ks, err := FromShareSecret(fixedSecret(t), "")
+	ks, err := FromShareSecret(fixedSecret(t), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	// For version 3, a secret with a password names its derivation as well.
+	inVersion3 := strings.NewReplacer(`"password_protected":true`, `"password_protected":true,"password_kdf":"scrypt-17"`)
 	for _, c := range []struct {
 		plaintext string
 		want      *Meta
@@ -430,22 +554,32 @@ func TestDecryptMetaAcceptsOnlyTheEnvelopesShape(t *testing.T) {
 		{"\ufeff{\"type\":\"text\",\"password_protected\":false}", nil},
 		{"{\"type\":\"text\",\"password_protected\":false,\"x\":\"\xff\"}", nil},
 	} {
-		got, err := ks.DecryptMeta(sealMeta(t, ks, c.plaintext))
-		if c.want == nil {
-			if !errors.Is(err, ErrInvalidEnvelope) {
-				t.Errorf("%q: got %+v, %v; want ErrInvalidEnvelope", c.plaintext, got, err)
+		for _, version := range []string{"v2", "v3"} {
+			plaintext, kdf := c.plaintext, PasswordKDFScrypt14
+			if version == "v3" {
+				plaintext, kdf = inVersion3.Replace(plaintext), PasswordKDFScrypt17
 			}
-			continue
-		}
-		if err != nil || got != *c.want {
-			t.Errorf("%q: got %+v, %v; want %+v", c.plaintext, got, err, *c.want)
+			got, err := ks.DecryptMeta(sealMeta(t, ks, version, plaintext))
+			if c.want == nil {
+				if !errors.Is(err, ErrInvalidEnvelope) {
+					t.Errorf("%s, %q: got %+v, %v; want ErrInvalidEnvelope", version, plaintext, got, err)
+				}
+				continue
+			}
+			want := *c.want
+			if want.PasswordProtected {
+				want.PasswordKDF = kdf
+			}
+			if err != nil || got != want {
+				t.Errorf("%s, %q: got %+v, %v; want %+v", version, plaintext, got, err, want)
+			}
 		}
 	}
 }
 
 func TestBase64URLMustBeCanonical(t *testing.T) {
 	good := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
-	if _, err := FromShareSecret(good, ""); err != nil {
+	if _, err := FromShareSecret(good, "", ""); err != nil {
 		t.Fatalf("canonical secret: %v", err)
 	}
 	for name, encoded := range map[string]string{
@@ -456,7 +590,7 @@ func TestBase64URLMustBeCanonical(t *testing.T) {
 		"space inside":           good[:20] + " " + good[21:],
 		"bits past the end":      good[:42] + "B",
 	} {
-		if _, err := FromShareSecret(encoded, ""); !errors.Is(err, ErrInvalidShareSecret) {
+		if _, err := FromShareSecret(encoded, "", ""); !errors.Is(err, ErrInvalidShareSecret) {
 			t.Errorf("%s: err = %v, want ErrInvalidShareSecret", name, err)
 		}
 	}

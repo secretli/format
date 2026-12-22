@@ -239,7 +239,7 @@ func TestOpenNoticesTampering(t *testing.T) {
 	copy(duplicated[chunkStart(2):chunkStart(3)], data[chunkStart(1):chunkStart(2)])
 	extended := append(append([]byte{}, data...), make([]byte, SealedChunkSize)...)
 	extendedByOne := append(append([]byte{}, data...), 0)
-	withPassword, err := keys.FromShareSecret(ks.Encoded().ShareSecret, "a password")
+	withPassword, err := keys.FromShareSecret(ks.Encoded().ShareSecret, "a password", keys.PasswordKDFScrypt14)
 	if err != nil {
 		t.Fatal(err)
 	}

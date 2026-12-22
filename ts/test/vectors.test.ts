@@ -14,7 +14,7 @@ import {
   scalarFromBytesLE,
   scalarMultVfy,
 } from "../src/cpace";
-import { KeySet, type SecretMeta } from "../src/encryption";
+import { CURRENT_PASSWORD_KDF, KeySet, type SecretMeta } from "../src/encryption";
 import { openBundle } from "../src/openBundle";
 import { padme } from "../src/padme";
 import { BUNDLE_PIECE_SIZE, encryptStreamWithPrefix, planStream } from "../src/stream";
@@ -39,6 +39,9 @@ import { parseCode, TRANSFER_WORDS, transferPassword } from "../src/transferWord
  *
  * CI writes fresh, larger vectors on both sides at every run (VECTORS_BIG=1)
  * and reads the other side's from a temporary directory (VECTORS_DIR).
+ *
+ * The committed cases have envelopes of version 2, which writers still write. envelopes.json
+ * has those of version 3, which is only read for now.
  */
 const TESTDATA = path.resolve(__dirname, "../../spec/vectors");
 
@@ -167,10 +170,13 @@ async function makeCase(
   const prefix = Uint8Array.from({ length: 16 }, (_, i) => ((secretByte ^ 0x5a) + 3 * i) & 0xff);
   const shareSecret = base64UrlEncode(secret);
   const base = await KeySet.fromShareSecret(shareSecret);
-  const blob = password ? await KeySet.fromShareSecret(shareSecret, password) : base;
+  const blob = password
+    ? await KeySet.fromShareSecret(shareSecret, password, CURRENT_PASSWORD_KDF)
+    : base;
 
   const bundle = await writeBundle(files, blob, prefix);
-  const meta: SecretMeta = { type: metaType, password_protected: password !== "" };
+  // Version 2 doesn't say how a password is derived.
+  const meta = { type: metaType, password_protected: password !== "" } as SecretMeta;
   const encoded = base.getEncoded();
   return {
     name,
@@ -221,8 +227,8 @@ async function writeBundle(
 
 /**
  * Reads the case's bundle and expects its files. The case is then written again with its
- * prefix and must come out byte for byte the same, and its envelope must be padded as
- * FORMAT.md section 4 says.
+ * prefix and must come out byte for byte the same, and so must its envelope's plaintext.
+ * As in a client, the envelope is what says how the password is derived.
  */
 async function checkCase(c: VectorCase) {
   const base = await KeySet.fromShareSecret(c.share_secret);
@@ -230,14 +236,18 @@ async function checkCase(c: VectorCase) {
   expect(encoded.publicID).toBe(c.derived.public_id);
   expect(encoded.metadataToken).toBe(c.derived.metadata_token);
   expect(encoded.blobToken).toBe(c.derived.blob_token);
-  const blob = c.password ? await KeySet.fromShareSecret(c.share_secret, c.password) : base;
-  expect(blob.getEncoded().blobToken).toBe(c.derived.password_blob_token);
 
   const meta = await base.decryptMeta(c.encrypted_meta);
-  expect({ type: meta.type, password_protected: meta.password_protected }).toEqual({
-    type: c.meta.type,
-    password_protected: c.meta.password_protected,
-  });
+  // Version 2's derivation is not in the envelope, and so not in the case either.
+  const notInCase =
+    isOldEnvelope(c.encrypted_meta) && c.meta.password_protected
+      ? { password_kdf: "scrypt-14" }
+      : {};
+  expect(meta).toEqual({ ...c.meta, ...notInCase });
+  const blob = meta.password_protected
+    ? await KeySet.fromShareSecret(c.share_secret, c.password, meta.password_kdf)
+    : base;
+  expect(blob.getEncoded().blobToken).toBe(c.derived.password_blob_token);
 
   const bytes = fromBase64(c.bundle_base64);
   const fetchRange = async (start: number, end: number) => bytes.slice(start, end + 1);
@@ -256,26 +266,44 @@ async function checkCase(c: VectorCase) {
   const written = await writeBundle(c.files, blob, prefix);
   expect(written.length).toBe(bytes.length);
   expect(Buffer.from(written).equals(Buffer.from(bytes))).toBe(true);
-  checkEnvelopePadding(c);
+  await checkEnvelope(c);
 }
 
-/** Opens the envelope with keys derived here, apart from KeySet, and checks its padding. */
-function checkEnvelopePadding(c: VectorCase) {
-  const secret = base64UrlDecode(c.share_secret);
+/** Tells version 2 from version 3. */
+function isOldEnvelope(envelope: string): boolean {
+  return envelope.startsWith("v2$");
+}
+
+/** An envelope's plaintext, opened with keys derived here, apart from KeySet. */
+function openEnvelope(shareSecret: string, envelope: string): Uint8Array {
+  const secret = base64UrlDecode(shareSecret);
   const label = (name: string) => new TextEncoder().encode(`secretli:derivation:v1:${name}`);
   const metaKey = hkdf(sha512, secret, undefined, label("meta_key"), 32);
   const publicID = hkdf(sha512, secret, undefined, label("public_id"), 16);
-  const [, nonce, ciphertext] = c.encrypted_meta.split("$");
-  const aad = new Uint8Array([...publicID, ...new TextEncoder().encode("meta")]);
-  const plaintext = xchacha20poly1305(metaKey, base64UrlDecode(nonce), aad).decrypt(
+  const [, nonce, ciphertext] = envelope.split("$");
+  const purpose = isOldEnvelope(envelope) ? "meta" : "meta:v3";
+  const aad = new Uint8Array([...publicID, ...new TextEncoder().encode(purpose)]);
+  return xchacha20poly1305(metaKey, base64UrlDecode(nonce), aad).decrypt(
     base64UrlDecode(ciphertext),
   );
+}
+
+/**
+ * Expects the envelope's plaintext to be the JSON followed by spaces to its padded length
+ * (FORMAT.md section 4), and the very bytes this side seals for the same metadata. Only the
+ * nonce keeps two envelopes apart.
+ */
+async function checkEnvelope(c: VectorCase) {
+  const plaintext = openEnvelope(c.share_secret, c.encrypted_meta);
   const json = new TextDecoder().decode(plaintext).replace(/ +$/, "");
   const n = new TextEncoder().encode(json).length;
   const padded = n > 6101 ? n : Math.min(6101, Math.max(512, padme(n)));
   expect(plaintext.length).toBe(padded);
   expect(JSON.parse(json)).toEqual(c.meta);
   expect(c.encrypted_meta.length).toBe(740);
+  if (!isOldEnvelope(c.encrypted_meta)) return; // not written yet
+  const written = await (await KeySet.fromShareSecret(c.share_secret)).encryptMeta(c.meta);
+  expect(openEnvelope(c.share_secret, written)).toEqual(plaintext);
 }
 
 const utf8 = (s: string) => new TextEncoder().encode(s);

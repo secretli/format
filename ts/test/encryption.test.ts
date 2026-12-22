@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha512 } from "@noble/hashes/sha2.js";
@@ -5,8 +7,11 @@ import { base64UrlDecode, base64UrlEncode } from "../src/base64";
 import {
   BUNDLE_CHUNK_OVERHEAD_BYTES,
   bundleChunkNonce,
+  CURRENT_PASSWORD_KDF,
   KeySet,
+  type PasswordKdf,
   type SecretMeta,
+  UnknownPasswordKdfError,
 } from "../src/encryption";
 
 // Data sealed as the one chunk of a bundle, with a fixed prefix, and opened again.
@@ -17,7 +22,8 @@ const openChunk = (ks: KeySet, chunk: Uint8Array) =>
   new TextDecoder().decode(ks.decryptBundleChunk(PREFIX, 0, true, chunk));
 
 // Password tests run the real scrypt derivation: well under a second locally,
-// but up to and past the 5 s default on a busy CI runner.
+// but up to and past the 5 s default on a busy CI runner. Those that are not
+// about the derivation itself use version 2's, an eighth of the work.
 const SCRYPT_TESTS = { timeout: 30_000 };
 
 describe("KeySet", () => {
@@ -62,18 +68,40 @@ describe("KeySet", () => {
 
     it("round-trips bundle metadata", async () => {
       const ks = await KeySet.generateRandom();
-      const meta = { type: "bundle" as const, password_protected: true };
+      const meta = {
+        type: "bundle" as const,
+        password_protected: true,
+        password_kdf: CURRENT_PASSWORD_KDF,
+      };
       const envelope = await ks.encryptMeta(meta);
       const decrypted = await ks.decryptMeta(envelope);
       expect(decrypted).toEqual(meta);
     });
 
-    it("produces v2$nonce$ciphertext format", async () => {
+    it("writes the current derivation, named or not, and no other", async () => {
       const ks = await KeySet.generateRandom();
-      const envelope = await ks.encryptMeta({ type: "text", password_protected: false });
-      const parts = envelope.split("$");
-      expect(parts).toHaveLength(3);
-      expect(parts[0]).toBe("v2");
+      const envelope = await ks.encryptMeta({ type: "text", password_protected: true });
+      expect(await ks.decryptMeta(envelope)).toEqual({
+        type: "text",
+        password_protected: true,
+        password_kdf: "scrypt-14",
+      });
+      for (const meta of [
+        { type: "text", password_protected: true, password_kdf: "scrypt-17" },
+        { type: "text", password_protected: false, password_kdf: "scrypt-14" },
+      ] as const) {
+        await expect(ks.encryptMeta(meta)).rejects.toThrow("password derivation");
+      }
+    });
+
+    it("produces v2$nonce$ciphertext format, with a password and without", async () => {
+      const ks = await KeySet.generateRandom();
+      for (const password_protected of [false, true]) {
+        const envelope = await ks.encryptMeta({ type: "text", password_protected });
+        const parts = envelope.split("$");
+        expect(parts).toHaveLength(3);
+        expect(parts[0]).toBe("v2");
+      }
     });
 
     it("rejects invalid envelope format", async () => {
@@ -117,29 +145,55 @@ describe("KeySet", () => {
   });
 
   describe("fromShareSecret with password", SCRYPT_TESTS, () => {
-    // Pinned to what existing links derive: any change to the password key
-    // derivation would lock every password-protected share out.
-    it("derives the same keys as before for a known share secret and password", async () => {
+    // Pinned to what existing links derive: any change to a password key
+    // derivation would lock every share protected with it out.
+    it.each([
+      ["scrypt-14", "NTy8bKx4HqQl5hYppfexV7RGrA0M3UbJueugqsVeG-w"],
+      ["scrypt-17", "ZrXh1Cbecyzt--b-GKbPxaxk_L9yu-X6LAXkYvBtwMA"],
+    ] as const)("derives the same keys as before with %s", async (kdf, blobToken) => {
       const shareSecret = base64UrlEncode(Uint8Array.from({ length: 32 }, (_, i) => i));
       expect(shareSecret).toBe("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8");
 
-      const ks = await KeySet.fromShareSecret(shareSecret, "correct horse battery staple");
+      const ks = await KeySet.fromShareSecret(shareSecret, "correct horse battery staple", kdf);
 
       expect(ks.getEncoded()).toMatchObject({
         publicID: "gTqWSKubP-RW3j-tZxyMBQ",
         metadataToken: "upt3zqqpEe7dfskJqEb2rLwnYZHkKscHbfK4r0U_O7o",
-        blobToken: "NTy8bKx4HqQl5hYppfexV7RGrA0M3UbJueugqsVeG-w",
+        blobToken,
       });
+    });
+
+    it("needs a derivation from its table for a password", async () => {
+      const { shareSecret } = (await KeySet.generateRandom()).getEncoded();
+      // @ts-expect-error The compiler asks for it as well.
+      await expect(KeySet.fromShareSecret(shareSecret, "pw")).rejects.toBeInstanceOf(
+        UnknownPasswordKdfError,
+      );
+      // "scrypt-40" would take a petabyte if its number were used.
+      for (const kdf of ["", "scrypt-18", "scrypt-40", "constructor"]) {
+        await expect(
+          KeySet.fromShareSecret(shareSecret, "pw", kdf as PasswordKdf),
+        ).rejects.toBeInstanceOf(UnknownPasswordKdfError);
+      }
+    });
+
+    it("lets timers run while it derives", async () => {
+      const { shareSecret } = (await KeySet.generateRandom()).getEncoded();
+      let ticks = 0;
+      const timer = setInterval(() => ticks++, 1);
+      await KeySet.fromShareSecret(shareSecret, "pw", "scrypt-17");
+      clearInterval(timer);
+      expect(ticks).toBeGreaterThan(3);
     });
 
     it("derives keys with password and can decrypt own data", async () => {
       const original = await KeySet.generateRandom();
       const shareSecret = original.getEncoded().shareSecret;
 
-      const withPw = await KeySet.fromShareSecret(shareSecret, "my-password");
+      const withPw = await KeySet.fromShareSecret(shareSecret, "my-password", "scrypt-14");
       const chunk = sealChunk(withPw, "password-protected secret");
 
-      const restored = await KeySet.fromShareSecret(shareSecret, "my-password");
+      const restored = await KeySet.fromShareSecret(shareSecret, "my-password", "scrypt-14");
       expect(openChunk(restored, chunk)).toBe("password-protected secret");
     });
 
@@ -147,8 +201,8 @@ describe("KeySet", () => {
       const original = await KeySet.generateRandom();
       const shareSecret = original.getEncoded().shareSecret;
 
-      const ks1 = await KeySet.fromShareSecret(shareSecret, "password-a");
-      const ks2 = await KeySet.fromShareSecret(shareSecret, "password-b");
+      const ks1 = await KeySet.fromShareSecret(shareSecret, "password-a", "scrypt-14");
+      const ks2 = await KeySet.fromShareSecret(shareSecret, "password-b", "scrypt-14");
 
       expect(ks1.getEncoded().publicID).toBe(ks2.getEncoded().publicID);
       expect(ks1.getEncoded().metadataToken).toBe(ks2.getEncoded().metadataToken);
@@ -160,7 +214,7 @@ describe("KeySet", () => {
       const shareSecret = original.getEncoded().shareSecret;
 
       const noPw = await KeySet.fromShareSecret(shareSecret);
-      const withPw = await KeySet.fromShareSecret(shareSecret, "some-password");
+      const withPw = await KeySet.fromShareSecret(shareSecret, "some-password", "scrypt-14");
 
       expect(noPw.getEncoded().publicID).toBe(withPw.getEncoded().publicID);
       expect(noPw.getEncoded().metadataToken).toBe(withPw.getEncoded().metadataToken);
@@ -171,10 +225,10 @@ describe("KeySet", () => {
       const original = await KeySet.generateRandom();
       const shareSecret = original.getEncoded().shareSecret;
 
-      const withPw = await KeySet.fromShareSecret(shareSecret, "correct-password");
+      const withPw = await KeySet.fromShareSecret(shareSecret, "correct-password", "scrypt-14");
       const chunk = sealChunk(withPw, "secret");
 
-      const wrongPw = await KeySet.fromShareSecret(shareSecret, "wrong-password");
+      const wrongPw = await KeySet.fromShareSecret(shareSecret, "wrong-password", "scrypt-14");
       expect(() => openChunk(wrongPw, chunk)).toThrow();
     });
   });
@@ -187,7 +241,7 @@ describe("KeySet", () => {
       // Create: metadata with base key, data with password key
       const meta = { type: "text" as const, password_protected: true };
       const encryptedMeta = await keySet.encryptMeta(meta);
-      const passwordKeySet = await KeySet.fromShareSecret(shareSecret, "the-password");
+      const passwordKeySet = await KeySet.fromShareSecret(shareSecret, "the-password", "scrypt-14");
       const chunk = sealChunk(passwordKeySet, "secret data");
 
       // Retrieve: decrypt metadata with base key (no password needed)
@@ -198,11 +252,11 @@ describe("KeySet", () => {
       expect(() => openChunk(restored, chunk)).toThrow();
 
       // Decrypt data with password key
-      const restoredPw = await KeySet.fromShareSecret(shareSecret, "the-password");
+      const restoredPw = await KeySet.fromShareSecret(shareSecret, "the-password", "scrypt-14");
       expect(openChunk(restoredPw, chunk)).toBe("secret data");
 
       // Wrong password fails
-      const wrongPw = await KeySet.fromShareSecret(shareSecret, "wrong");
+      const wrongPw = await KeySet.fromShareSecret(shareSecret, "wrong", "scrypt-14");
       expect(() => openChunk(wrongPw, chunk)).toThrow();
     });
   });
@@ -238,42 +292,97 @@ describe("KeySet", () => {
     });
   });
 
-  describe("envelope padding", () => {
+  describe("envelope contents", () => {
     const shareSecret = base64UrlEncode(Uint8Array.from({ length: 32 }, (_, i) => i));
 
-    /** The envelope's cipher with keys derived here, apart from KeySet. */
-    function metaCipher(nonce: Uint8Array) {
+    /**
+     * The envelope's cipher with keys derived here, apart from KeySet. The version is the
+     * one it is sealed as, whatever its label says.
+     */
+    function metaCipher(version: string, nonce: Uint8Array) {
       const secret = base64UrlDecode(shareSecret);
       const label = (name: string) => new TextEncoder().encode(`secretli:derivation:v1:${name}`);
       const metaKey = hkdf(sha512, secret, undefined, label("meta_key"), 32);
       const publicID = hkdf(sha512, secret, undefined, label("public_id"), 16);
-      const aad = new Uint8Array([...publicID, ...new TextEncoder().encode("meta")]);
+      const purpose = version === "v2" ? "meta" : `meta:${version}`;
+      const aad = new Uint8Array([...publicID, ...new TextEncoder().encode(purpose)]);
       return xchacha20poly1305(metaKey, nonce, aad);
     }
 
     /** Opens an envelope: the plaintext, padding included. */
-    function openEnvelope(envelope: string): Uint8Array {
+    function openEnvelope(envelope: string, version = "v3"): Uint8Array {
       const [, nonce, ciphertext] = envelope.split("$");
-      return metaCipher(base64UrlDecode(nonce)).decrypt(base64UrlDecode(ciphertext));
+      return metaCipher(version, base64UrlDecode(nonce)).decrypt(base64UrlDecode(ciphertext));
     }
 
     /** Seals any plaintext as an envelope, as a writer that broke the format would. */
-    function sealEnvelope(plaintext: string | Uint8Array): string {
+    function sealEnvelope(version: string, plaintext: string | Uint8Array): string {
       const bytes = typeof plaintext === "string" ? new TextEncoder().encode(plaintext) : plaintext;
       const nonce = Uint8Array.from({ length: 24 }, (_, i) => i);
-      return `v2$${base64UrlEncode(nonce)}$${base64UrlEncode(metaCipher(nonce).encrypt(bytes))}`;
+      const ciphertext = metaCipher(version, nonce).encrypt(bytes);
+      return `${version}$${base64UrlEncode(nonce)}$${base64UrlEncode(ciphertext)}`;
     }
+
+    // spec/vectors/envelopes.json: metadata envelopes and what a reader must make of them.
+    // The Go reader's tests read the same file.
+    describe("the envelope vectors", SCRYPT_TESTS, () => {
+      interface EnvelopeCase {
+        name: string;
+        envelope: string;
+        sealed_as: string;
+        json: string;
+        refused?: "does_not_open" | "unknown_password_kdf" | "invalid";
+        type?: string;
+        password_protected?: boolean;
+        blob_token?: string;
+      }
+      const vectors: { share_secret: string; password: string; cases: EnvelopeCase[] } = JSON.parse(
+        readFileSync(path.join(__dirname, "../../spec/vectors/envelopes.json"), "utf8"),
+      );
+
+      it("are for the share secret of these tests", () => {
+        expect(vectors.share_secret).toBe(shareSecret);
+      });
+
+      it.each(vectors.cases.map((c) => [c.name, c] as const))("%s", async (_, c) => {
+        // The file says what is in the envelope; hold it to that.
+        const sealed = new TextDecoder().decode(openEnvelope(c.envelope, c.sealed_as));
+        expect(sealed.replace(/ +$/, "")).toBe(c.json);
+
+        const ks = await KeySet.fromShareSecret(shareSecret);
+        if (c.refused) {
+          const err = await ks.decryptMeta(c.envelope).then(
+            (meta) => expect.fail(`opened as ${JSON.stringify(meta)}`),
+            (reason: unknown) => reason as Error,
+          );
+          const isUnknown = err instanceof UnknownPasswordKdfError;
+          const isInvalid = err.message.startsWith("invalid metadata envelope");
+          expect([isUnknown, isInvalid]).toEqual([
+            c.refused === "unknown_password_kdf",
+            c.refused === "invalid",
+          ]);
+          return;
+        }
+        const meta = await ks.decryptMeta(c.envelope);
+        expect(meta).toMatchObject({ type: c.type, password_protected: c.password_protected });
+        const blob = meta.password_protected
+          ? await KeySet.fromShareSecret(shareSecret, vectors.password, meta.password_kdf)
+          : ks;
+        expect(blob.getEncoded().blobToken).toBe(c.blob_token);
+      });
+    });
 
     it("pads every ordinary envelope to 740 characters", async () => {
       const ks = await KeySet.fromShareSecret(shareSecret);
       for (const meta of [
         { type: "text", password_protected: false },
-        { type: "bundle", password_protected: true },
+        { type: "bundle", password_protected: true, password_kdf: CURRENT_PASSWORD_KDF },
       ] as const) {
         const envelope = await ks.encryptMeta(meta);
         expect(envelope.length).toBe(740);
-        const json = JSON.stringify(meta);
-        expect(new TextDecoder().decode(openEnvelope(envelope))).toBe(
+        const { type, password_protected } = meta;
+        const json = JSON.stringify({ type, password_protected });
+        expect(new TextDecoder().decode(openEnvelope(envelope, "v2"))).toBe(
           json + " ".repeat(512 - json.length),
         );
         await expect(ks.decryptMeta(envelope)).resolves.toEqual(meta);
@@ -284,7 +393,7 @@ describe("KeySet", () => {
       const ks = await KeySet.fromShareSecret(shareSecret);
       const old = { type: "bundle", password_protected: false, bundle_name: "secret.txt" };
       const envelope = await ks.encryptMeta(old as SecretMeta);
-      expect(new TextDecoder().decode(openEnvelope(envelope)).trimEnd()).toBe(
+      expect(new TextDecoder().decode(openEnvelope(envelope, "v2")).trimEnd()).toBe(
         '{"type":"bundle","password_protected":false}',
       );
     });
@@ -301,28 +410,21 @@ describe("KeySet", () => {
       ]) {
         const meta = { type: "x".repeat(json - around), password_protected: false };
         const envelope = await ks.encryptMeta(meta as unknown as SecretMeta);
-        expect(openEnvelope(envelope).length).toBe(plaintext);
+        expect(openEnvelope(envelope, "v2").length).toBe(plaintext);
         expect(envelope.length).toBe(characters);
         // A type no reader knows: the envelope is written, but not opened.
         await expect(ks.decryptMeta(envelope)).rejects.toThrow("invalid metadata envelope");
       }
     });
 
-    it("opens envelopes from before padding, with the bundle name they carried", async () => {
-      // Written by this implementation before envelopes were padded.
-      const ks = await KeySet.fromShareSecret(shareSecret);
-      const bundle = await ks.decryptMeta(
-        "v2$QuBjEhrsGr3pvv9wRhlIac_NN4EVXt54$VE557SnLoKMsmPeMqQY5RT5MvzPF19Zfm3REcqH4hIoNaG9xCWQ4_J2X9o0EYPdUgFnpzE3Dc6MW6LVaFKP4I-Bu9diGeUB9pdJ9dQw4PWNO75NB23qMuOp2jl793KocSRohka4",
-      );
-      expect(bundle).toMatchObject({ type: "bundle", password_protected: true });
-      const text = await ks.decryptMeta(
-        "v2$Gbc53Ya5NjqescrUcUjlQyNNXAwRb9Hv$yXIUTdkte_qyeIdL5CN_DFfIngBMB-VoWLgYfDgYSJ6qxsPKqOZSe034Bb8anvoGpbPOAdHvFlqSae2O_fnilbrUYRp9A471Cb5PO25p3NjbtiRO9A",
-      );
-      expect(text).toMatchObject({ type: "text", password_protected: false });
-    });
-
     it("opens only JSON of the envelope's shape", async () => {
       const ks = await KeySet.fromShareSecret(shareSecret);
+      // For version 3, a secret with a password names its derivation as well.
+      const inVersion3 = (plaintext: string) =>
+        plaintext.replace(
+          '"password_protected":true',
+          '"password_protected":true,"password_kdf":"scrypt-17"',
+        );
       for (const [plaintext, meta] of [
         ['{"type":"text","password_protected":false}', { type: "text", password_protected: false }],
         [
@@ -338,7 +440,12 @@ describe("KeySet", () => {
           { type: "bundle", password_protected: false },
         ],
       ] as const) {
-        await expect(ks.decryptMeta(sealEnvelope(plaintext))).resolves.toEqual(meta);
+        await expect(ks.decryptMeta(sealEnvelope("v2", plaintext))).resolves.toEqual(
+          meta.password_protected ? { ...meta, password_kdf: "scrypt-14" } : meta,
+        );
+        await expect(ks.decryptMeta(sealEnvelope("v3", inVersion3(plaintext)))).resolves.toEqual(
+          meta.password_protected ? { ...meta, password_kdf: "scrypt-17" } : meta,
+        );
       }
       for (const plaintext of [
         "null",
@@ -363,15 +470,17 @@ describe("KeySet", () => {
           ...new TextEncoder().encode('"}'),
         ]),
       ]) {
-        await expect(ks.decryptMeta(sealEnvelope(plaintext))).rejects.toThrow(
-          "invalid metadata envelope",
-        );
+        for (const version of ["v2", "v3"]) {
+          await expect(ks.decryptMeta(sealEnvelope(version, plaintext))).rejects.toThrow(
+            "invalid metadata envelope",
+          );
+        }
       }
     });
 
     it("refuses an envelope whose base64url is not canonical", async () => {
       const ks = await KeySet.fromShareSecret(shareSecret);
-      const envelope = sealEnvelope('{"type":"text","password_protected":false}');
+      const envelope = sealEnvelope("v3", '{"type":"text","password_protected":false}');
       const [version, nonce, ciphertext] = envelope.split("$");
       await expect(ks.decryptMeta(envelope)).resolves.toBeTruthy();
       // 58 bytes of ciphertext leave four unused bits in the last character.
@@ -453,7 +562,7 @@ describe("KeySet", () => {
       expect(() => ks.decryptBundleChunk(prefix, 3, false, chunk.subarray(0, 15))).toThrow(
         "invalid bundle chunk",
       );
-      const other = await KeySet.fromShareSecret(shareSecret, "a password");
+      const other = await KeySet.fromShareSecret(shareSecret, "a password", "scrypt-14");
       expect(() => other.decryptBundleChunk(prefix, 3, false, chunk)).toThrow();
     });
   });
