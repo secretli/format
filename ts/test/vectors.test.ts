@@ -40,8 +40,8 @@ import { parseCode, TRANSFER_WORDS, transferPassword } from "../src/transferWord
  * CI writes fresh, larger vectors on both sides at every run (VECTORS_BIG=1)
  * and reads the other side's from a temporary directory (VECTORS_DIR).
  *
- * The committed cases have envelopes of version 2, which writers still write. envelopes.json
- * has those of version 3, which is only read for now.
+ * go-vectors-envelope-v2.json is what the Go side wrote before version 3 of the envelope,
+ * frozen: nothing writes version 2 any more. It goes when reading version 2 goes.
  */
 const TESTDATA = path.resolve(__dirname, "../../spec/vectors");
 
@@ -175,8 +175,9 @@ async function makeCase(
     : base;
 
   const bundle = await writeBundle(files, blob, prefix);
-  // Version 2 doesn't say how a password is derived.
-  const meta = { type: metaType, password_protected: password !== "" } as SecretMeta;
+  const meta: SecretMeta = password
+    ? { type: metaType, password_protected: true, password_kdf: CURRENT_PASSWORD_KDF }
+    : { type: metaType, password_protected: false };
   const encoded = base.getEncoded();
   return {
     name,
@@ -269,7 +270,7 @@ async function checkCase(c: VectorCase) {
   await checkEnvelope(c);
 }
 
-/** Tells version 2 from version 3. */
+/** Tells the frozen cases from the current ones. */
 function isOldEnvelope(envelope: string): boolean {
   return envelope.startsWith("v2$");
 }
@@ -301,7 +302,7 @@ async function checkEnvelope(c: VectorCase) {
   expect(plaintext.length).toBe(padded);
   expect(JSON.parse(json)).toEqual(c.meta);
   expect(c.encrypted_meta.length).toBe(740);
-  if (!isOldEnvelope(c.encrypted_meta)) return; // not written yet
+  if (isOldEnvelope(c.encrypted_meta)) return;
   const written = await (await KeySet.fromShareSecret(c.share_secret)).encryptMeta(c.meta);
   expect(openEnvelope(c.share_secret, written)).toEqual(plaintext);
 }
@@ -500,7 +501,10 @@ describe("cross-implementation vectors", () => {
     writeFileSync(path.join(dir, "ts-vectors.json"), `${JSON.stringify(vectors, null, 2)}\n`);
   });
 
-  const files = [path.join(TESTDATA, "go-vectors.json")];
+  const files = [
+    path.join(TESTDATA, "go-vectors.json"),
+    path.join(TESTDATA, "go-vectors-envelope-v2.json"),
+  ];
   if (process.env.VECTORS_DIR) {
     const dir = path.resolve(process.env.VECTORS_DIR);
     for (const name of readdirSync(dir)) {

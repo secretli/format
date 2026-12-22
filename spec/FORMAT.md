@@ -9,7 +9,7 @@ Two independent implementations exist on purpose. They are checked against each 
 - **Bytes as text** are unpadded base64url (RFC 4648 §5, no `=`) everywhere: links, tokens, the metadata envelope. Readers accept only this canonical form: the 64 characters `A`–`Z`, `a`–`z`, `0`–`9`, `-` and `_`, no padding, no white space, and no bits set past the last byte.
 - **Hashing**: SHA-256, lower-case hex, for upload parts; SHA-512 inside HKDF.
 - **Key derivation**: HKDF-SHA512 (RFC 5869) with no salt, which the RFC defines as a salt of 64 zero bytes, and an info string.
-- **Password derivation**: scrypt with r = 8, p = 1, 32 bytes out, and N = 2^14 or 2^17. The metadata envelope says which (section 4).
+- **Password derivation**: scrypt with N = 2^17, r = 8, p = 1, 32 bytes out. The metadata envelope names it, so that it can be raised again (section 4).
 - **Encryption**: XChaCha20-Poly1305 with a 24-byte nonce and a 16-byte tag. Every message gets a fresh random nonce, stored in front of the ciphertext, except the chunks of a bundle, whose nonces count up from a random prefix (section 5).
 - **Integers** are big-endian: a bundle's list length and chunk numbers, and a transferred link's length.
 - **Handing over a link with a code** (section 11): CPace over ristretto255 with SHA-512, ML-KEM-768 (FIPS 203), HMAC-SHA512, and HKDF-SHA512 salted with the session id.
@@ -27,7 +27,7 @@ A secret begins with 32 random bytes, the **share secret**. It is all a recipien
 | `blob_token` | 32 | the right to open a retrieval session, which reads the bundle (43 characters) |
 | `password_salt` | 32 | the salt for the password derivation |
 
-`public_id`, `metadata_token`, `meta_key` and `password_salt` are always derived from the share secret itself. `blob_key` and `blob_token` are derived from the **blob material**: the share secret when the secret has no password, otherwise what the derivation named in the metadata envelope (section 4) makes of the password: `scrypt(password as UTF-8, password_salt, N, r = 8, p = 1, 32 bytes)`, with N = 2^14 for an envelope of version 2 and N = 2^17 for `scrypt-17`. So a reader opens the envelope before it does anything with a password.
+`public_id`, `metadata_token`, `meta_key` and `password_salt` are always derived from the share secret itself. `blob_key` and `blob_token` are derived from the **blob material**: the share secret when the secret has no password, otherwise what the derivation named in the metadata envelope (section 4) makes of the password: for `scrypt-17`, `scrypt(password as UTF-8, password_salt, N = 2^17, r = 8, p = 1, 32 bytes)`. So a reader opens the envelope before it does anything with a password.
 
 Anyone with the link can read the metadata and learn that there is a password, but only the password holder can derive the token the server demands for the content, and the server cannot tell a wrong password from a wrong link. The server counts wrong blob tokens per secret and deletes the secret at the tenth; each refusal (403) says in `details.attempts_left` how many more it takes. That limits guessing through the server. Whoever has both the link and the server's hash of the blob token can test passwords without it, at the cost of one scrypt each, so a password protects only as well as it is strong.
 
@@ -83,7 +83,7 @@ sealed with `meta_key`, a random 24-byte nonce, and the AAD `public_id || "meta:
 
 The name stands for every parameter. A reader looks it up in a table of its own and never takes a parameter from an envelope: whoever makes a secret writes its envelope, and could otherwise have a reader spend any amount of memory.
 
-**What writers write.** Version 2 for now, described below, for every secret: version 3 is read before it is written, so that no client meets an envelope it cannot open (section 12). Once every client reads it, writers move to version 3 for every secret at once, with a password or without one. The version stands outside the encryption, so an older one for secrets without a password would tell the server which secrets have one.
+Writers write version 3 for every secret, with a password or without one. The version stands outside the encryption, so an older one for secrets without a password would tell the server which secrets have one.
 
 **Padding.** Without it, the envelope's length would tell the server whether a secret is a note or files and whether it has a password. Writers pad the JSON with spaces (`0x20`) after its closing brace to `max(512, padme(n))` bytes, `n` being the JSON's length and `padme` the rounding of section 6, but to no more than 6,101 bytes, the most the server's limit of 8,192 characters for an envelope allows; JSON longer than that is not padded. So every envelope is 740 characters long, with room for fields to come. JSON allows white space after a value, so readers parse a padded envelope like any other and must not reject trailing white space.
 
@@ -95,7 +95,7 @@ Readers accept only the versions `v3` and `v2` and a 24-byte nonce. They refuse 
 
 Other fields they ignore. They refuse before they ask for a password or try one: a wrong password costs one of the ten tries the server allows (section 2), so a derivation a reader doesn't know must never look like a wrong password. The last case they tell apart from the others, because it means that a newer version made the secret.
 
-**Version 2** is `v2$<base64url(nonce)>$<base64url(ciphertext)>`, sealed with the AAD `public_id || "meta"`. It has no `password_kdf`, and readers ignore one like any field they don't know: its password derivation is always scrypt with N = 2^14, r = 8, p = 1, 32 bytes out. That derivation has no name, so a version 3 envelope cannot ask for it. Envelopes from before version 3 of the bundle also carry `bundle_name`, which readers ignore, and are not padded. Writers still write version 2, padded like version 3. Readers stop reading it once no secret with such an envelope can exist (section 12).
+**Version 2** is `v2$<base64url(nonce)>$<base64url(ciphertext)>`, sealed with the AAD `public_id || "meta"`. It has no `password_kdf`, and readers ignore one like any field they don't know: its password derivation is always scrypt with N = 2^14, r = 8, p = 1, 32 bytes out. That derivation has no name, so a version 3 envelope cannot ask for it. Envelopes from before version 3 of the bundle also carry `bundle_name`, which readers ignore, and are not padded. Nothing writes version 2 any more. Readers read it for the transition, and will stop once no secret with such an envelope can exist (section 12).
 
 ## 5. The bundle
 
@@ -189,8 +189,8 @@ Writers read each file while they encrypt it and fail if it turns out shorter or
       "share_secret": "<base64url>",
       "password": "correct horse battery staple",
       "derived": { "public_id": "…", "metadata_token": "…", "blob_token": "…", "password_blob_token": "…" },
-      "meta": { "type": "bundle", "password_protected": true },
-      "encrypted_meta": "v2$…$…",
+      "meta": { "type": "bundle", "password_protected": true, "password_kdf": "scrypt-17" },
+      "encrypted_meta": "v3$…$…",
       "files": [
         { "name": "hello.txt", "type": "text/plain", "content_base64": "…" },
         { "name": "big.bin", "type": "application/octet-stream", "generated": { "seed": 7, "length": 4194305 } }
@@ -241,9 +241,11 @@ A reader opens the other side's bundle with the case's keys and expects the case
 
 `spec/vectors/envelopes.json` does the same for metadata envelopes, of version 2 and of version 3, all under one share secret (section 4). An accepted one comes with its `type` and `password_protected` and with the `blob_token` it leads to, for the file's `password` where there is one. A refused one says how: `does_not_open` for an envelope relabelled as another version, `unknown_password_kdf` for a derivation no reader knows, and `invalid` for everything else. `sealed_as` and `json` say what is inside: the version whose AAD the envelope was sealed with, and its plaintext without the padding.
 
+Envelopes of version 2, and the bundles whose password was derived as version 2 does it, stay readable from frozen files that are never regenerated: `go-vectors-envelope-v2.json` and `ts-vectors-envelope-v2.json`, the two files as they were before version 3 of the envelope. They go when reading version 2 goes.
+
 The committed files hold small cases. CI generates fresh vectors on both sides at every run, including files of 0, 1, 65,535, 65,536, 65,537 and 4 MiB + 3 bytes, a file list long enough to span two chunks, and a note, and checks that each side reads and reproduces the other's.
 
-The two committed files are regenerated with:
+The two current files are regenerated with:
 
 ```bash
 cd ts && WRITE_VECTORS=../spec/vectors pnpm vitest run test/vectors.test.ts

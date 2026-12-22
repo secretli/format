@@ -27,7 +27,7 @@ export interface EncodedKeySet {
 export type PasswordKdf = "scrypt-14" | "scrypt-17";
 
 /** The derivation new secrets are made with. */
-export const CURRENT_PASSWORD_KDF: PasswordKdf = "scrypt-14";
+export const CURRENT_PASSWORD_KDF: PasswordKdf = "scrypt-17";
 
 /** What scrypt's N is for each derivation. A Map, so that no name finds an inherited property. */
 const SCRYPT_N: ReadonlyMap<string, number> = new Map<PasswordKdf, number>([
@@ -70,10 +70,10 @@ export interface SecretMetaInput {
   readonly password_kdf?: PasswordKdf;
 }
 
+/** What encryptMeta writes. */
 const ENVELOPE_VERSION = "v3";
+/** Only read, for as long as secrets written with it can exist (FORMAT.md section 4). */
 const OLD_ENVELOPE_VERSION = "v2";
-/** What encryptMeta writes: still version 2, until every client reads version 3 (FORMAT.md section 4). */
-const WRITTEN_VERSION = OLD_ENVELOPE_VERSION;
 const DERIVATION_VERSION = "v1";
 const DERIVATION_PREFIX = `secretli:derivation:${DERIVATION_VERSION}`;
 /** XChaCha20-Poly1305's nonce: stored in the envelope, worked out for a chunk. */
@@ -184,11 +184,11 @@ export class KeySet {
   }
 
   /**
-   * Encrypt a metadata object into the envelope format: v2$base64url(nonce)$base64url(ciphertext).
+   * Encrypt a metadata object into the envelope format: v3$base64url(nonce)$base64url(ciphertext).
    * The JSON is padded with spaces, so that the envelope's length says nothing about
    * what it holds, and the version is the same with a password and without one (FORMAT.md
-   * section 4). Version 2 stands for the current derivation for a password without naming
-   * it, so metadata that names another is refused.
+   * section 4). It names the current derivation for a password and refuses metadata that
+   * names another.
    */
   async encryptMeta(meta: SecretMetaInput): Promise<string> {
     const kdf = meta.password_protected ? CURRENT_PASSWORD_KDF : undefined;
@@ -196,17 +196,21 @@ export class KeySet {
       throw new Error("metadata names a password derivation that is not written");
     }
     const nonce = crypto.getRandomValues(new Uint8Array(NONCE_LENGTH));
-    // Version 2 has no field for the derivation.
+    // JSON.stringify leaves an undefined password_kdf out.
     const json = new TextEncoder().encode(
-      JSON.stringify({ type: meta.type, password_protected: meta.password_protected }),
+      JSON.stringify({
+        type: meta.type,
+        password_protected: meta.password_protected,
+        password_kdf: kdf,
+      }),
     );
     const plaintext = new Uint8Array(metaPaddedLength(json.length)).fill(0x20);
     plaintext.set(json, 0);
-    const aad = metaAad(this.publicID, WRITTEN_VERSION);
+    const aad = metaAad(this.publicID, ENVELOPE_VERSION);
     const cipher = xchacha20poly1305(this.metaKey, nonce, aad);
     const ciphertext = cipher.encrypt(plaintext);
 
-    return `${WRITTEN_VERSION}$${base64UrlEncode(nonce)}$${base64UrlEncode(ciphertext)}`;
+    return `${ENVELOPE_VERSION}$${base64UrlEncode(nonce)}$${base64UrlEncode(ciphertext)}`;
   }
 
   /**

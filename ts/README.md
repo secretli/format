@@ -11,7 +11,7 @@ A Go implementation of the same format lives in the same repository, and the two
 The package is not on a registry. Each [release](https://github.com/secretli/format/releases) carries it as an archive; depend on the archive's URL:
 
 ```bash
-pnpm add https://github.com/secretli/format/releases/download/v0.9.0/secretli-format-0.9.0.tgz
+pnpm add https://github.com/secretli/format/releases/download/v0.10.0/secretli-format-0.10.0.tgz
 ```
 
 It ships as ES modules with type declarations, for browsers and Node 20.19 or later.
@@ -56,7 +56,7 @@ const decrypted = await opened.decryptFiles([0, 2], {
 });
 ```
 
-The metadata of a secret with a password says how the password is derived, and `fromShareSecret` takes no password without it. `decryptMeta` throws `UnknownPasswordKdfError` for a derivation this version doesn't know: a newer one made the secret, and trying a password would only use up one of the server's ten tries. The derivation of version 3 is scrypt with 128 MiB of memory and takes a good part of a second or more. It gives way to the page every few milliseconds, so it can run on the main thread, and it works the same in a Web Worker. For now this version still writes envelopes of version 2, whose derivation (`CURRENT_PASSWORD_KDF`) takes 16 MiB and a fraction of that time; it reads version 3 already, so that every client can before one writes it.
+The metadata of a secret with a password says how the password is derived, and `fromShareSecret` takes no password without it. `decryptMeta` throws `UnknownPasswordKdfError` for a derivation this version doesn't know: a newer one made the secret, and trying a password would only use up one of the server's ten tries. The derivation is scrypt with 128 MiB of memory and takes a good part of a second or more. It gives way to the page every few milliseconds, so it can run on the main thread, and it works the same in a Web Worker. Envelopes of version 2, with their weaker derivation, are still read and no longer written.
 
 `encryptStream` yields the 16-byte prefix and then one sealed 64 KiB chunk after another, reading each file in 4 MiB slices; `cutIntoParts` turns that into parts of exactly the upload part size, the last one shorter. `plannedBundleSize(files)` is the plan's size alone. `createStreamBundle` builds a whole bundle in memory, which suits tests and small secrets.
 

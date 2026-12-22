@@ -143,8 +143,8 @@ func TestMetaEnvelopeRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	parts := strings.Split(envelope, "$")
-	if len(parts) != 3 || parts[0] != "v2" {
-		t.Fatalf("envelope = %q, want v2$nonce$ciphertext", envelope)
+	if len(parts) != 3 || parts[0] != "v3" {
+		t.Fatalf("envelope = %q, want v3$nonce$ciphertext", envelope)
 	}
 	got, err := ks.DecryptMeta(envelope)
 	if err != nil {
@@ -193,12 +193,12 @@ func TestEncryptMetaWritesOnlyTheCurrentKDF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"type":"text","password_protected":true}`
-	if got := strings.TrimRight(string(openMeta(t, ks, "v2", envelope)), " "); got != want {
+	const want = `{"type":"text","password_protected":true,"password_kdf":"scrypt-17"}`
+	if got := strings.TrimRight(string(openMeta(t, ks, "v3", envelope)), " "); got != want {
 		t.Errorf("JSON = %s, want %s", got, want)
 	}
 	for _, meta := range []Meta{
-		{Type: "text", PasswordProtected: true, PasswordKDF: PasswordKDFScrypt17},
+		{Type: "text", PasswordProtected: true, PasswordKDF: PasswordKDFScrypt14},
 		{Type: "text", PasswordProtected: true, PasswordKDF: "scrypt-18"},
 		{Type: "text", PasswordKDF: CurrentPasswordKDF},
 	} {
@@ -363,12 +363,12 @@ func TestMetaEnvelopeIsPadded(t *testing.T) {
 			t.Fatal(err)
 		}
 		// 512 bytes of plaintext: 528 of ciphertext, 704 characters, behind
-		// "v2$", 32 characters of nonce and "$".
+		// "v3$", 32 characters of nonce and "$".
 		if len(envelope) != 740 {
 			t.Errorf("%+v: envelope is %d characters, want 740", meta, len(envelope))
 		}
-		plaintext := openMeta(t, ks, "v2", envelope)
-		encoded, err := json.Marshal(Meta{Type: meta.Type, PasswordProtected: meta.PasswordProtected})
+		plaintext := openMeta(t, ks, "v3", envelope)
+		encoded, err := json.Marshal(meta)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -401,7 +401,7 @@ func TestMetaPaddingIsBounded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := len(openMeta(t, ks, "v2", envelope)); got != c.plaintext {
+		if got := len(openMeta(t, ks, "v3", envelope)); got != c.plaintext {
 			t.Errorf("type of %d: plaintext %d bytes, want %d", c.typeLength, got, c.plaintext)
 		}
 		// Only text and bundle are types a reader accepts (FORMAT.md section 4).

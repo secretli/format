@@ -47,12 +47,10 @@ const (
 	metaMinPadded = 512
 	metaMaxPadded = 6101
 
-	// The versions of the envelope DecryptMeta reads (FORMAT.md section 4).
+	// envelopeVersion is what EncryptMeta writes. Version 2 is only read, for
+	// as long as secrets written with it can exist (FORMAT.md section 4).
 	envelopeVersion    = "v3"
 	oldEnvelopeVersion = "v2"
-	// writtenVersion is what EncryptMeta writes: still version 2, until every
-	// client reads version 3 (FORMAT.md section 4).
-	writtenVersion = oldEnvelopeVersion
 
 	streamAADSuffix  = "stream:v3"
 	derivationPrefix = "secretli:derivation:v1"
@@ -75,9 +73,8 @@ const (
 	// PasswordKDFScrypt17 is scrypt with N = 2^17, r = 8, p = 1, which takes
 	// 128 MiB of memory.
 	PasswordKDFScrypt17 PasswordKDF = "scrypt-17"
-	// CurrentPasswordKDF is the one new secrets are made with. It becomes
-	// PasswordKDFScrypt17 when writers move to version 3 of the envelope.
-	CurrentPasswordKDF = PasswordKDFScrypt14
+	// CurrentPasswordKDF is the one new secrets are made with.
+	CurrentPasswordKDF = PasswordKDFScrypt17
 )
 
 var (
@@ -209,12 +206,11 @@ func (k *KeySet) HasDeletionToken() bool {
 	return len(k.deletionToken) > 0
 }
 
-// EncryptMeta seals the envelope: v2$base64url(nonce)$base64url(ciphertext).
+// EncryptMeta seals the envelope: v3$base64url(nonce)$base64url(ciphertext).
 // The JSON is padded with spaces, so that the envelope's length says nothing
 // about what it holds, and the version is the same with a password and
-// without one (FORMAT.md section 4). Version 2 stands for the current
-// derivation for a password without naming it, so a meta that names another
-// is refused.
+// without one (FORMAT.md section 4). It names the current derivation for a
+// password and refuses a meta that names another.
 func (k *KeySet) EncryptMeta(meta Meta) (string, error) {
 	var kdf PasswordKDF
 	if meta.PasswordProtected {
@@ -223,7 +219,7 @@ func (k *KeySet) EncryptMeta(meta Meta) (string, error) {
 	if meta.PasswordKDF != "" && meta.PasswordKDF != kdf {
 		return "", errors.New("metadata names a password derivation that is not written")
 	}
-	meta.PasswordKDF = "" // version 2 has no field for it
+	meta.PasswordKDF = kdf
 	encoded, err := json.Marshal(meta)
 	if err != nil {
 		return "", fmt.Errorf("encode metadata: %w", err)
@@ -241,11 +237,11 @@ func (k *KeySet) EncryptMeta(meta Meta) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("metadata cipher: %w", err)
 	}
-	ciphertext := aead.Seal(nil, nonce, plaintext, k.metaAAD(writtenVersion))
-	return writtenVersion + "$" + encode(nonce) + "$" + encode(ciphertext), nil
+	ciphertext := aead.Seal(nil, nonce, plaintext, k.metaAAD(envelopeVersion))
+	return envelopeVersion + "$" + encode(nonce) + "$" + encode(ciphertext), nil
 }
 
-// DecryptMeta opens an envelope of version 2 or 3. The
+// DecryptMeta opens an envelope made by EncryptMeta, or one of version 2. The
 // Meta of a secret with a password says how the password is derived, whatever
 // the envelope's version; a derivation this package does not know is
 // ErrUnknownPasswordKDF. JSON allows white space after a value, so the padding
