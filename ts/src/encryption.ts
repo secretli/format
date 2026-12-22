@@ -14,16 +14,66 @@ export interface EncodedKeySet {
 }
 
 /**
- * The metadata envelope: what anyone with the link can read. The files'
- * names are only in the bundle; envelopes written before bundle version 3
- * also carry bundle_name, which readers ignore.
+ * Names the derivation that turns a password into the material of the blob keys.
+ * decryptMeta says which one a secret was made with, and fromShareSecret needs to be told:
+ * with another one, the right password derives the wrong token. A name stands for fixed
+ * parameters that only this package knows; nothing read from an envelope ever sets a cost.
+ *
+ * - `scrypt-14`: scrypt with N = 2^14, r = 8, p = 1, the derivation of every version 2
+ *   envelope. The format has no name for it, so a version 3 envelope that says "scrypt-14"
+ *   is refused like any unknown one.
+ * - `scrypt-17`: scrypt with N = 2^17, r = 8, p = 1, which takes 128 MiB of memory.
  */
-export interface SecretMeta {
-  readonly type: "text" | "bundle";
-  readonly password_protected: boolean;
+export type PasswordKdf = "scrypt-14" | "scrypt-17";
+
+/** The derivation new secrets are made with. */
+export const CURRENT_PASSWORD_KDF: PasswordKdf = "scrypt-14";
+
+/** What scrypt's N is for each derivation. A Map, so that no name finds an inherited property. */
+const SCRYPT_N: ReadonlyMap<string, number> = new Map<PasswordKdf, number>([
+  ["scrypt-14", 2 ** 14],
+  ["scrypt-17", 2 ** 17],
+]);
+
+/**
+ * A password derivation this package does not know. From decryptMeta it means that a newer
+ * version made the secret: no password can be tried here, and trying one would only use up
+ * one of the few the server allows.
+ */
+export class UnknownPasswordKdfError extends Error {
+  constructor() {
+    super("unknown password derivation");
+    this.name = "UnknownPasswordKdfError";
+  }
 }
 
-const ENVELOPE_VERSION = "v2";
+/**
+ * The metadata envelope: what anyone with the link can read. With a password it says how
+ * that is derived, to hand to fromShareSecret. The files' names are only in the bundle; old
+ * envelopes also carry bundle_name, which readers ignore.
+ */
+export type SecretMeta =
+  | { readonly type: "text" | "bundle"; readonly password_protected: false }
+  | {
+      readonly type: "text" | "bundle";
+      readonly password_protected: true;
+      readonly password_kdf: PasswordKdf;
+    };
+
+/**
+ * What a writer says about a secret. It may leave the derivation out: encryptMeta writes
+ * the current one.
+ */
+export interface SecretMetaInput {
+  readonly type: SecretMeta["type"];
+  readonly password_protected: boolean;
+  readonly password_kdf?: PasswordKdf;
+}
+
+const ENVELOPE_VERSION = "v3";
+const OLD_ENVELOPE_VERSION = "v2";
+/** What encryptMeta writes: still version 2, until every client reads version 3 (FORMAT.md section 4). */
+const WRITTEN_VERSION = OLD_ENVELOPE_VERSION;
 const DERIVATION_VERSION = "v1";
 const DERIVATION_PREFIX = `secretli:derivation:${DERIVATION_VERSION}`;
 /** XChaCha20-Poly1305's nonce: stored in the envelope, worked out for a chunk. */
@@ -40,12 +90,20 @@ const META_MIN_PADDED = 512;
 const META_MAX_PADDED = 6101;
 const STREAM_AAD_SUFFIX = new TextEncoder().encode("stream:v3");
 
-function buildAad(publicID: Uint8Array, purpose: "meta" | "bundle"): Uint8Array {
+function buildAad(publicID: Uint8Array, purpose: string): Uint8Array {
   const suffix = new TextEncoder().encode(purpose);
   const aad = new Uint8Array(publicID.length + suffix.length);
   aad.set(publicID, 0);
   aad.set(suffix, publicID.length);
   return aad;
+}
+
+/**
+ * public_id || "meta:v3", so that an envelope opens only as the version it was sealed as.
+ * Version 2 has public_id || "meta".
+ */
+function metaAad(publicID: Uint8Array, version: string): Uint8Array {
+  return buildAad(publicID, version === OLD_ENVELOPE_VERSION ? "meta" : `meta:${version}`);
 }
 
 export class KeySet {
@@ -91,14 +149,26 @@ export class KeySet {
     );
   }
 
-  static async fromShareSecret(encoded: string, password?: string): Promise<KeySet> {
+  /**
+   * Rebuilds the key set behind a link. With a password, the blob key and token are derived
+   * from the password and the secret together, as they were when the secret was made with
+   * one: `kdf` is the `password_kdf` of the secret's metadata, or CURRENT_PASSWORD_KDF for a
+   * new secret. An empty password is none.
+   */
+  static fromShareSecret(encoded: string): Promise<KeySet>;
+  static fromShareSecret(encoded: string, password: string, kdf: PasswordKdf): Promise<KeySet>;
+  static async fromShareSecret(
+    encoded: string,
+    password?: string,
+    kdf?: PasswordKdf,
+  ): Promise<KeySet> {
     const shareSecretBytes = decodeOrUndefined(encoded);
     if (shareSecretBytes?.length !== SHARE_SECRET_LENGTH) {
       throw new Error("invalid share secret");
     }
     const baseKeys = deriveBaseKeys(shareSecretBytes);
     const blobMaterial = password
-      ? await derivePasswordMaterial(shareSecretBytes, password)
+      ? await derivePasswordMaterial(shareSecretBytes, password, kdf)
       : shareSecretBytes;
     const blobKeys = deriveBlobKeys(blobMaterial);
     const deletionToken = new Uint8Array(0);
@@ -116,25 +186,35 @@ export class KeySet {
   /**
    * Encrypt a metadata object into the envelope format: v2$base64url(nonce)$base64url(ciphertext).
    * The JSON is padded with spaces, so that the envelope's length says nothing about
-   * what it holds (FORMAT.md section 4).
+   * what it holds, and the version is the same with a password and without one (FORMAT.md
+   * section 4). Version 2 stands for the current derivation for a password without naming
+   * it, so metadata that names another is refused.
    */
-  async encryptMeta(meta: SecretMeta): Promise<string> {
+  async encryptMeta(meta: SecretMetaInput): Promise<string> {
+    const kdf = meta.password_protected ? CURRENT_PASSWORD_KDF : undefined;
+    if (meta.password_kdf !== undefined && meta.password_kdf !== kdf) {
+      throw new Error("metadata names a password derivation that is not written");
+    }
     const nonce = crypto.getRandomValues(new Uint8Array(NONCE_LENGTH));
+    // Version 2 has no field for the derivation.
     const json = new TextEncoder().encode(
       JSON.stringify({ type: meta.type, password_protected: meta.password_protected }),
     );
     const plaintext = new Uint8Array(metaPaddedLength(json.length)).fill(0x20);
     plaintext.set(json, 0);
-    const aad = buildAad(this.publicID, "meta");
+    const aad = metaAad(this.publicID, WRITTEN_VERSION);
     const cipher = xchacha20poly1305(this.metaKey, nonce, aad);
     const ciphertext = cipher.encrypt(plaintext);
 
-    return `${ENVELOPE_VERSION}$${base64UrlEncode(nonce)}$${base64UrlEncode(ciphertext)}`;
+    return `${WRITTEN_VERSION}$${base64UrlEncode(nonce)}$${base64UrlEncode(ciphertext)}`;
   }
 
   /**
-   * Decrypt an envelope string back to a metadata object. JSON allows white space after a
-   * value, so the padding needs no handling, and an envelope from before it opens alike.
+   * Decrypt an envelope string back to a metadata object, one of version 2 included. The
+   * metadata of a secret with a password says how the password is derived, whatever the
+   * envelope's version; a derivation this package does not know is an UnknownPasswordKdfError.
+   * JSON allows white space after a value, so the padding needs no handling, and an envelope
+   * from before it opens alike.
    */
   async decryptMeta(envelope: string): Promise<SecretMeta> {
     const parts = envelope.split("$");
@@ -146,15 +226,19 @@ export class KeySet {
     const nonce = decodeOrUndefined(parts[1]);
     const ciphertext = decodeOrUndefined(parts[2]);
 
-    if (version !== ENVELOPE_VERSION || nonce?.length !== NONCE_LENGTH || !ciphertext) {
+    if (
+      (version !== ENVELOPE_VERSION && version !== OLD_ENVELOPE_VERSION) ||
+      nonce?.length !== NONCE_LENGTH ||
+      !ciphertext
+    ) {
       throw new Error("invalid metadata envelope format");
     }
 
-    const aad = buildAad(this.publicID, "meta");
+    const aad = metaAad(this.publicID, version);
     const cipher = xchacha20poly1305(this.metaKey, nonce, aad);
     const plaintext = cipher.decrypt(ciphertext);
 
-    return parseMeta(plaintext);
+    return parseMeta(version, plaintext);
   }
 
   /**
@@ -267,11 +351,21 @@ function deriveBlobKeys(keyBytes: Uint8Array): {
 /**
  * scrypt, yielding to the browser every few milliseconds so the page keeps
  * rendering (spinners, input) while the key is derived. The output is the
- * same as the synchronous function's.
+ * same as the synchronous function's. The cost comes from SCRYPT_N and from
+ * nowhere else; a name that is not in it, or none, is refused before anything
+ * is computed.
  */
-function derivePasswordMaterial(shareSecret: Uint8Array, password: string): Promise<Uint8Array> {
+async function derivePasswordMaterial(
+  shareSecret: Uint8Array,
+  password: string,
+  kdf: PasswordKdf | undefined,
+): Promise<Uint8Array> {
+  const N = SCRYPT_N.get(kdf ?? "");
+  if (N === undefined) {
+    throw new UnknownPasswordKdfError();
+  }
   return scryptAsync(new TextEncoder().encode(password), passwordSalt(shareSecret), {
-    N: 2 ** 14,
+    N,
     r: 8,
     p: 1,
     dkLen: 32,
@@ -297,10 +391,11 @@ function decodeOrUndefined(encoded: string): Uint8Array | undefined {
 
 /**
  * Reads the envelope's JSON as FORMAT.md section 4 says: UTF-8 without a byte order mark,
- * an object with a type of "text" or "bundle" and a boolean password_protected, other
- * fields ignored. A plain TextDecoder would replace invalid UTF-8 and drop a BOM.
+ * an object with a type of "text" or "bundle", a boolean password_protected and, in version
+ * 3, a password_kdf exactly when there is a password; other fields ignored. A plain
+ * TextDecoder would replace invalid UTF-8 and drop a BOM.
  */
-function parseMeta(plaintext: Uint8Array): SecretMeta {
+function parseMeta(version: string, plaintext: Uint8Array): SecretMeta {
   let fields: unknown;
   try {
     fields = JSON.parse(
@@ -319,5 +414,25 @@ function parseMeta(plaintext: Uint8Array): SecretMeta {
   if ((type !== "text" && type !== "bundle") || typeof passwordProtected !== "boolean") {
     throw new Error("invalid metadata envelope");
   }
-  return { type, password_protected: passwordProtected };
+  if (version === OLD_ENVELOPE_VERSION) {
+    // It has one derivation and no field for it.
+    return passwordProtected
+      ? { type, password_protected: true, password_kdf: "scrypt-14" }
+      : { type, password_protected: false };
+  }
+  if (!passwordProtected) {
+    if (Object.hasOwn(fields, "password_kdf")) {
+      throw new Error("invalid metadata envelope");
+    }
+    return { type, password_protected: false };
+  }
+  const kdf = own("password_kdf");
+  if (typeof kdf !== "string") {
+    throw new Error("invalid metadata envelope");
+  }
+  // Only a name the format defines passes: not "scrypt-14", which is this package's own.
+  if (kdf !== "scrypt-17") {
+    throw new UnknownPasswordKdfError();
+  }
+  return { type, password_protected: true, password_kdf: kdf };
 }

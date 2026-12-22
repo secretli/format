@@ -5,7 +5,7 @@ The encrypted format behind [Secretli](https://secretli.app): how a share secret
 - **[spec/FORMAT.md](spec/FORMAT.md)** is the specification. Everything else follows it.
 - **Go**: the module `github.com/secretli/format`, whose packages live in `go/`: `keys`, `bundle`, `link`, and `transfer` with `cpace` for the short code.
 - **TypeScript**: the package `@secretli/format` in `ts/`, attached to every release as an archive.
-- **Vectors**: each implementation encrypts fixtures that the other one's tests must decrypt. The small ones are committed under `spec/vectors`; CI regenerates large, multi-chunk ones on both sides at every run.
+- **Vectors**: each implementation encrypts fixtures that the other one's tests must decrypt. The small ones are committed under `spec/vectors`, next to lists of links and envelopes that both must accept or refuse alike; CI regenerates large, multi-chunk ones on both sides at every run.
 
 The library is pure. It talks to no server, keeps no state, and has no dependencies beyond the crypto primitives (`golang.org/x/crypto` and `github.com/gtank/ristretto255`, with ML-KEM from Go's standard library; `@noble/ciphers`, `@noble/curves`, `@noble/hashes` and `@noble/post-quantum`). What goes over the wire is the business of the clients that use it: the [web app](https://github.com/secretli/web) and the [command-line client](https://github.com/secretli/cli).
 
@@ -42,7 +42,7 @@ import (
 
 // Making a secret: fresh keys, optionally with a password, then a bundle.
 ks, _ := keys.Generate()
-blobKeys, _ := ks.WithPassword("optional")
+blobKeys, _ := ks.WithPassword("optional", keys.CurrentPasswordKDF)
 sources := []bundle.Source{{Name: "notes.txt", Type: "text/plain", Size: 5, Reader: strings.NewReader("notes")}}
 plan, _ := bundle.NewStreamPlan(sources) // plan.TotalSize is exact before anything is read
 envelope, _ := ks.EncryptMeta(keys.Meta{Type: "bundle", PasswordProtected: true})
@@ -50,9 +50,12 @@ enc, _ := bundle.NewEncrypter(plan, sources, blobKeys) // an io.Reader: cut it i
 data, _ := io.ReadAll(enc)
 l := link.Link{Origin: "https://secretli.app", Secret: ks.Encoded().ShareSecret, DeletionToken: ks.Encoded().DeletionToken}
 
-// Opening one: the link's secret, the password if any, and byte ranges of the bundle.
+// Opening one: the link's secret, the envelope, the password if there is one,
+// derived as the envelope says, and byte ranges of the bundle.
 parsed, _ := link.Parse(l.String())
-blobKeys, _ = keys.FromShareSecret(parsed.Secret, "optional")
+base, _ := keys.FromShareSecret(parsed.Secret, "", "")
+meta, _ := base.DecryptMeta(envelope) // keys.ErrUnknownPasswordKDF: made by a newer version
+blobKeys, _ = base.WithPassword("optional", meta.PasswordKDF)
 fetch := func(_ context.Context, start, end int64) ([]byte, error) { return data[start : end+1], nil }
 b, _ := bundle.Open(ctx, fetch, blobKeys, int64(len(data))) // b.Files: name, type and size of each
 _ = b.DecryptFile(ctx, 0, os.Stdout, nil)                    // b.Decrypt reads several in one pass
@@ -85,16 +88,24 @@ link, err := transfer.Receive(ctx, receiverRelay, transfer.Party{Words: code.Wor
 The package is not on any registry. Every release carries it as an archive, and a project depends on that archive's URL:
 
 ```bash
-pnpm add https://github.com/secretli/format/releases/download/v0.8.0/secretli-format-0.8.0.tgz
+pnpm add https://github.com/secretli/format/releases/download/v0.9.0/secretli-format-0.9.0.tgz
 ```
 
 From then on it is an ordinary dependency named `@secretli/format`: the lockfile pins the archive by its hash, the code imports it by name, and installs need no token. To move to a newer version, add the newer release's archive the same way. It ships as ES modules with type declarations, for browsers and Node 20.19 or later.
 
 ```ts
-import { KeySet, cutIntoParts, encryptStream, openBundle, planStream } from "@secretli/format";
+import {
+  CURRENT_PASSWORD_KDF,
+  KeySet,
+  cutIntoParts,
+  encryptStream,
+  openBundle,
+  planStream,
+} from "@secretli/format";
 
 const keys = await KeySet.generateRandom();
-const blobKeys = await KeySet.fromShareSecret(keys.getEncoded().shareSecret, "optional");
+const { shareSecret } = keys.getEncoded();
+const blobKeys = await KeySet.fromShareSecret(shareSecret, "optional", CURRENT_PASSWORD_KDF);
 const envelope = await keys.encryptMeta({ type: "bundle", password_protected: true });
 const files = [new File(["notes"], "notes.txt", { type: "text/plain" })];
 const plan = planStream(files); // plan.totalSize is exact before anything is read
@@ -102,7 +113,12 @@ for await (const part of cutIntoParts(encryptStream(plan, files, blobKeys), 32 *
   // … upload the part …
 }
 
-const opened = await openBundle(fetchRange, blobKeys, size); // opened.files: name, type and size
+const base = await KeySet.fromShareSecret(shareSecret);
+const meta = await base.decryptMeta(envelope); // UnknownPasswordKdfError: made by a newer version
+const readKeys = meta.password_protected
+  ? await KeySet.fromShareSecret(shareSecret, "optional", meta.password_kdf)
+  : base;
+const opened = await openBundle(fetchRange, readKeys, size); // opened.files: name, type and size
 const [{ blob }] = await opened.decryptFiles([0]);
 ```
 
@@ -132,10 +148,10 @@ go test ./go/vectors -run TestWritesGoVectors -args -write-vectors=../../spec/ve
 
 ### Releasing
 
-A tag such as `v0.8.0` releases both implementations at that version. For Go the tag is the release: the Go module proxy serves it from this repository. For TypeScript the release workflow checks that `ts/package.json` carries the same version, packs `ts/`, signs the archive with a build attestation, and attaches it to the GitHub release. To check a downloaded archive:
+A tag such as `v0.9.0` releases both implementations at that version. For Go the tag is the release: the Go module proxy serves it from this repository. For TypeScript the release workflow checks that `ts/package.json` carries the same version, packs `ts/`, signs the archive with a build attestation, and attaches it to the GitHub release. To check a downloaded archive:
 
 ```bash
-gh attestation verify secretli-format-0.8.0.tgz --repo secretli/format
+gh attestation verify secretli-format-0.9.0.tgz --repo secretli/format
 ```
 
 Bump the version in `ts/package.json` in one commit, tag it, push the tag. Tags are permanent once the Go proxy has seen them: never move or delete one, release a new version instead.

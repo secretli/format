@@ -234,7 +234,11 @@ describe("a tampered bundle", () => {
         b[at] ^= 1;
         return b;
       };
-      const withPassword = await KeySet.fromShareSecret(keySet.getEncoded().shareSecret, "pw");
+      const withPassword = await KeySet.fromShareSecret(
+        keySet.getEncoded().shareSecret,
+        "pw",
+        "scrypt-14",
+      );
       const cases: Array<[string, Promise<unknown>]> = [
         ["swapped chunks", read(swapped, bytes.length, keySet)],
         ["a chunk twice", read(duplicated, bytes.length, keySet)],

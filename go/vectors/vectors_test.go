@@ -42,6 +42,9 @@ import (
 //
 // CI writes fresh, larger vectors on both sides at every run (-big) and
 // reads the other side's from a temporary directory (-vectors-dir).
+//
+// The committed cases have envelopes of version 2, which writers still write.
+// envelopes.json has those of version 3, which is only read for now.
 var (
 	writeVectors = flag.String("write-vectors", "", "directory to write go-vectors.json into")
 	bigVectors   = flag.Bool("big", false, "include large and many-file cases in the written vectors")
@@ -193,10 +196,11 @@ func TestReadsVectors(t *testing.T) {
 }
 
 // openCase checks the derived values and the envelope, then opens the
-// bundle and expects the case's files in it.
+// bundle and expects the case's files in it. As in a client, the envelope is
+// what says how the password is derived.
 func openCase(t *testing.T, c vectorCase) (*keys.KeySet, []byte, []bundle.Source) {
 	t.Helper()
-	base, err := keys.FromShareSecret(c.ShareSecret, "")
+	base, err := keys.FromShareSecret(c.ShareSecret, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,20 +208,25 @@ func openCase(t *testing.T, c vectorCase) (*keys.KeySet, []byte, []bundle.Source
 	if enc.PublicID != c.Derived.PublicID || enc.MetadataToken != c.Derived.MetadataToken || enc.BlobToken != c.Derived.BlobToken {
 		t.Errorf("derived %+v, other side derived %+v", enc, c.Derived)
 	}
-	blob, err := keys.FromShareSecret(c.ShareSecret, c.Password)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if blob.Encoded().BlobToken != c.Derived.PasswordBlobToken {
-		t.Errorf("password blob token = %s, other side %s", blob.Encoded().BlobToken, c.Derived.PasswordBlobToken)
-	}
 
 	meta, err := base.DecryptMeta(c.EncryptedMeta)
 	if err != nil {
 		t.Fatalf("decrypt metadata: %v", err)
 	}
-	if meta != c.Meta {
-		t.Errorf("meta = %+v, want %+v", meta, c.Meta)
+	want := c.Meta
+	if isOldEnvelope(c.EncryptedMeta) && want.PasswordProtected {
+		// Not in the envelope, and so not in the case either.
+		want.PasswordKDF = keys.PasswordKDFScrypt14
+	}
+	if meta != want {
+		t.Errorf("meta = %+v, want %+v", meta, want)
+	}
+	blob, err := keys.FromShareSecret(c.ShareSecret, c.Password, meta.PasswordKDF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blob.Encoded().BlobToken != c.Derived.PasswordBlobToken {
+		t.Errorf("password blob token = %s, other side %s", blob.Encoded().BlobToken, c.Derived.PasswordBlobToken)
 	}
 
 	data, err := base64.StdEncoding.DecodeString(c.BundleBase64)
@@ -265,8 +274,8 @@ func (c *collect) Close() error {
 	return nil
 }
 
-// checkCase reads a case, then writes the same files with the case's prefix and expects exactly the same bundle, and checks that the
-// envelope is padded as FORMAT.md section 4 says.
+// checkCase reads a case, then writes the same files with the case's prefix
+// and expects exactly the same bundle, and checks the envelope's plaintext.
 func checkCase(t *testing.T, c vectorCase) {
 	t.Helper()
 	blob, data, sources := openCase(t, c)
@@ -289,14 +298,19 @@ func checkCase(t *testing.T, c vectorCase) {
 	if !bytes.Equal(written, data) {
 		t.Errorf("this side writes %d bytes, the other side wrote %d, and not the same", len(written), len(data))
 	}
-	checkEnvelopePadding(t, c)
+	checkEnvelope(t, c)
 }
 
-// checkEnvelopePadding opens the envelope with keys derived here, apart from
-// package keys, and expects the JSON followed by spaces to its padded length.
-func checkEnvelopePadding(t *testing.T, c vectorCase) {
+// isOldEnvelope tells version 2 from version 3.
+func isOldEnvelope(envelope string) bool {
+	return strings.HasPrefix(envelope, "v2$")
+}
+
+// openEnvelope returns an envelope's plaintext, opened with keys derived
+// here, apart from package keys.
+func openEnvelope(t *testing.T, shareSecret, envelope string) []byte {
 	t.Helper()
-	secret, err := base64.RawURLEncoding.DecodeString(c.ShareSecret)
+	secret, err := base64.RawURLEncoding.DecodeString(shareSecret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +321,7 @@ func checkEnvelopePadding(t *testing.T, c vectorCase) {
 		}
 		return key
 	}
-	parts := strings.Split(c.EncryptedMeta, "$")
+	parts := strings.Split(envelope, "$")
 	nonce, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
 		t.Fatal(err)
@@ -320,10 +334,23 @@ func checkEnvelopePadding(t *testing.T, c vectorCase) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plaintext, err := aead.Open(nil, nonce, ciphertext, append(derive("public_id", 16), "meta"...))
+	purpose := "meta:v3"
+	if isOldEnvelope(envelope) {
+		purpose = "meta"
+	}
+	plaintext, err := aead.Open(nil, nonce, ciphertext, append(derive("public_id", 16), purpose...))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return plaintext
+}
+
+// checkEnvelope expects the envelope's plaintext to be the JSON followed by
+// spaces to its padded length (FORMAT.md section 4), and the very bytes this
+// side seals for the same metadata. Only the nonce keeps two envelopes apart.
+func checkEnvelope(t *testing.T, c vectorCase) {
+	t.Helper()
+	plaintext := openEnvelope(t, c.ShareSecret, c.EncryptedMeta)
 	encoded := bytes.TrimRight(plaintext, " ")
 	n := int64(len(encoded))
 	padded := n
@@ -339,6 +366,20 @@ func checkEnvelopePadding(t *testing.T, c vectorCase) {
 	}
 	if len(c.EncryptedMeta) != 740 {
 		t.Errorf("envelope is %d characters, want 740", len(c.EncryptedMeta))
+	}
+	if !isOldEnvelope(c.EncryptedMeta) {
+		return // not written yet
+	}
+	ks, err := keys.FromShareSecret(c.ShareSecret, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := ks.EncryptMeta(c.Meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if written := openEnvelope(t, c.ShareSecret, envelope); !bytes.Equal(written, plaintext) {
+		t.Errorf("this side seals %q, the other side sealed %q", written, plaintext)
 	}
 }
 
@@ -457,11 +498,16 @@ func makeCase(t *testing.T, name string, secretByte byte, password, metaType str
 	c.Files = files
 	c.Prefix = base64.RawURLEncoding.EncodeToString(prefix)
 
-	base, err := keys.FromShareSecret(c.ShareSecret, "")
+	c.Meta = keys.Meta{Type: metaType}
+	if password != "" {
+		c.Meta.PasswordProtected = true // version 2 doesn't say how it is derived
+	}
+
+	base, err := keys.FromShareSecret(c.ShareSecret, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	blob, err := keys.FromShareSecret(c.ShareSecret, password)
+	blob, err := base.WithPassword(password, keys.CurrentPasswordKDF)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +520,6 @@ func makeCase(t *testing.T, name string, secretByte byte, password, metaType str
 		content := f.content(t)
 		sources[i] = bundle.Source{Name: f.Name, Type: f.Type, Size: int64(len(content)), Reader: bytes.NewReader(content)}
 	}
-	c.Meta = keys.Meta{Type: metaType, PasswordProtected: password != ""}
 	if c.EncryptedMeta, err = base.EncryptMeta(c.Meta); err != nil {
 		t.Fatal(err)
 	}

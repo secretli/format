@@ -1,0 +1,194 @@
+{
+  "description": "Metadata envelopes and what a reader must make of them (FORMAT.md section 4), all under one share secret. sealed_as is the version an envelope was sealed as, and json its plaintext without the padding. An accepted envelope gives type and password_protected, and leads to blob_token: with a password through the derivation the envelope stands for, without one from the share secret alone. A refused one gives the reason: does_not_open, unknown_password_kdf or invalid.",
+  "share_secret": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "password": "correct horse battery staple",
+  "cases": [
+    {
+      "name": "version 2 without a password, unpadded",
+      "envelope": "v2$Gbc53Ya5NjqescrUcUjlQyNNXAwRb9Hv$yXIUTdkte_qyeIdL5CN_DFfIngBMB-VoWLgYfDgYSJ6qxsPKqOZSe034Bb8anvoGpbPOAdHvFlqSae2O_fnilbrUYRp9A471Cb5PO25p3NjbtiRO9A",
+      "sealed_as": "v2",
+      "json": "{\"type\":\"text\",\"password_protected\":false,\"bundle_name\":\"secret.txt\"}",
+      "type": "text",
+      "password_protected": false,
+      "blob_token": "kw5wQc6ydKMZcwYC06wa32lYM2tYihy0QiyeBobG8tw"
+    },
+    {
+      "name": "version 2 with a password, unpadded",
+      "envelope": "v2$QuBjEhrsGr3pvv9wRhlIac_NN4EVXt54$VE557SnLoKMsmPeMqQY5RT5MvzPF19Zfm3REcqH4hIoNaG9xCWQ4_J2X9o0EYPdUgFnpzE3Dc6MW6LVaFKP4I-Bu9diGeUB9pdJ9dQw4PWNO75NB23qMuOp2jl793KocSRohka4",
+      "sealed_as": "v2",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true,\"bundle_name\":\"Secretli bundle (2 files)\"}",
+      "type": "bundle",
+      "password_protected": true,
+      "blob_token": "NTy8bKx4HqQl5hYppfexV7RGrA0M3UbJueugqsVeG-w"
+    },
+    {
+      "name": "version 2 ignores a derivation",
+      "envelope": "v2$8yND7OcKGwQ6QsJZnli1TK5czhOtvE3D$vG9ckxOza4WPCO95XT9jgYyX1Ldy0cHRagw21n1q1gXrDKe5RZ8Pg1Vm97tRN0ICiFI0T9_vaJusmK_kkcWmcyMZjpStmwHSHXOYoV9cxQbDC9eDnlDkejNpSmdjbRrHlM1femPNcL6y1zx4mV3ZABko5MXjD7vg4AWsJoV8lc5vDCO46-ECBaVCOmlrx0NH2awW-50ealXTe4H2Vacb3Hci4V1Eu3WKVE8H_ah0umH2PXI_Jdv-Hrar9g7OQhG4mXlCzCXdfQwhCnGZm7r53DsRcMQYAHuPPEux-5KOxHjbwoy3S6wP5UOvTv3qVi-FOQY-BtAFiCbaD737Kx4vVb1FfY0ieQ3Q8RZnhSCZjx0KPkDiRd_z2lcVKik4h0SUZNhBu83KveH5ZzUii1drLBY_StL4eXFfrPaS8dbTUisnyYGgVZEXWuK0Ysdylfh6HyMWXWCsskVtqRkOUcFpeNfUOKKn2EFYLS4lquSNrkoKfqPgqf3VxYna4ChTkDePB06BHDkQgqC0QTC2QyjeSSgFoAOe31VU_AL76MqBfNjjoh5NfeTVWwWY1QejQyElxNi1zvmkpGiGk-NctD1hVaPA-KUQV2GVcZKOp9gdGqL8Od4PfZ_KRJkAUOt1lToZpAHqj8g8YIJ5UWqyjnmONZHL51TocJNp17RIyYbTmzEtjA3-njqtUI1b_EGATv1j",
+      "sealed_as": "v2",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true,\"password_kdf\":\"scrypt-17\"}",
+      "type": "bundle",
+      "password_protected": true,
+      "blob_token": "NTy8bKx4HqQl5hYppfexV7RGrA0M3UbJueugqsVeG-w"
+    },
+    {
+      "name": "version 3 without a password",
+      "envelope": "v3$L0ufMaDdm5ijLqAheiWkptG0-dFAKpAI$w2XcGPNng9xGEIQmc8uTXrCe9VgxDp8Iern20ofTzu6T7FAA2o9i2wAEISUZbsrrEWPEePH8ipa7YXiGlJacgJUOfa7vt65yP0gdNNGTMAB3wvSdR5feTRwylZ7MGfdVTdG9KqirGgWXuZq9wYo1EUoqhBaTzPeiJxpmKZNgE9vkswQ47qZOXMYJ6nWSRXxrMZ4AO1GzlckwN3oI80QkXfeL4sSOoSWdbgHVITyR0UNargilvnM53wfQW8QvGten1iVPKsKrhmCfV4ja5Af-SXpUSUFk9SxisnaEB4bEJRAPT5KNHlWoLL-CtUWIFB-Q7uT7lyhY81NXdM7OKEKVJT_1jIlVZNSxZvTIx6mStOq1C3eQA2gTiw8EVb8DTZykpVTAaxSiHXc982bpxN1Hm5qwYD2R1_EqdkV3zbO5ipNjDF0z2RLtLNUTXtpSqqCtrxYuhC4sLXENwaxM_MnUhpI0wigRU8svE2SduSfjuH7uIhYbF6evdZnlabU608zbsg7SLOcPyodKJxv3BJbyfZqIjjfAaZmWDdvjhijZrwDe_TUfb08NbUH4Gh556edh38wysiSMpl5SpaOhCOmYGkuLguBKPtdrGBt_pSn9pszOLgv1Gc__8kxt9xgUB7_0XkkMq3iVo1ZhQ5HfHp8oD2G6uu9_FYF3hBcCvHwjCchsUJjtzRnCvlI-4i0vSv_U",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"text\",\"password_protected\":false}",
+      "type": "text",
+      "password_protected": false,
+      "blob_token": "kw5wQc6ydKMZcwYC06wa32lYM2tYihy0QiyeBobG8tw"
+    },
+    {
+      "name": "version 3 with a password",
+      "envelope": "v3$enY8ByyP-gJ8MxNwbDETsZJvb9bmf0G4$-VJl-cAKp5_6IoLtZXXE7uuFXvQqd2_6UfpF-9OPSJtMYSuUTPpPGw3KOjYebZYo0-Syn3S_e4GyC08od2SBiC7qitFkWvBxjg4UZGPj2_uGXAhNe01RiVPtIgqxAr9A7mpAQeXLqLobF2DkZugnWdjsvd12vGopPwDOV-ju8LKZGlvVQRwrgf6N1yiC80d_IZJufHWdmiblTvWjzxp2BUHLz-W5auW4Qs7gFjNDFAX139MK11e6Chq9sv_MnvUzFmO3HMs151Sc48gOwwc2Lwo7Zlda31JGLsgSi82BwRQy5Mya-67jXeEZpOKfTduHIM-54wID9bHCBc7RNRphy8TduKa2Sz4BdkmTrTpSDeZgXcLB8KM7jM88Nc5bh68DyHfrqiPswK8m8EHG-gq4pvs7OU45wIXUvKO5SEyiQl4Vohihlm-kPwQFWSe6m2t9csTLM5r0yzo3WRu0fIj5VrBv_ZGTlG5dnQqFU_MfLG3iIcEarhZnXpWetLYKsSWsIjHPm8fAFNk84fKDDp8VuP9aj9d7L09oWT-cYvGLiDpBlpvIqpGzEQzHeyaD3eArO6N57aD6PmwpFxF2UwwNSgiaBWY19A_l9HQyr0kk506UVc_6fDNBJTen3xcwVO9uIL5ZgEgGWaC99kwmuFS8LT0VO4378K8UVv9r1y_m_JBv3xBr5ekieYJx3b_2IZKa",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true,\"password_kdf\":\"scrypt-17\"}",
+      "type": "bundle",
+      "password_protected": true,
+      "blob_token": "ZrXh1Cbecyzt--b-GKbPxaxk_L9yu-X6LAXkYvBtwMA"
+    },
+    {
+      "name": "version 3 with an unknown field, another order and an escape",
+      "envelope": "v3$0BhiBqj15TBjM_do9fRyZrplFEN5rYs9$VqLukSaZqxO4r7_WlyXuY4RLRf9liCUFyN2d_0yNyF5qurkCdTW2USSBeOru2soXeetPU-ZRnEE0v8IIOkUBQtPMjtjeCmCXCGZZ7_cYtuI-UXMmH1FaafXRqxhs2Q80YsfUclxIF5BlP_efyYFUFwyNwGW_twlj1beVNOabbdLhoP3WQVkVJAiwoyGQ3La91TtIgeIBh8ctNnll6JZUkYhMBJMVBUWc3s1e2O0oX56ZxcDiXo3oNOVS09xlH2Ss-vQcy4ezYKx4h5F56pl7rIw1VHN-zmtJQ1T0mGve-pweLtr0fLaMV_5zldF16IBwpEovuxhFeIh3VKF0oc20eQxI-DovC2lUXPAfeTWZ8ZpG4Y_JfxppccN8bsU5D0Y1WypZ1wQwci7jVKJ7cDtnpM_7dTSN9UyjlmBSTjmwb4IBdsg0FE4ZUUGY4QdghyLOqs44TTvpqiriT-ishUIa5w5Jc8WOlUmvLC1xUo0Y0NRRg0mMvecLXQuPK_llrco6K1qEsU_qIJlVornoy6GM3WTVZ1G3eL-Kixk-C4vI3n8sV1FYC8EV8ZMtda_alehSS8Sw72fADq34OOW-77SYdh8j7m_1e0oT2AIu8v24w08l_kbFp6Bz7O3Q3wdessQxxQ4sONi7RVCpnjd7P4zxudtBq9r_g4x9X8onpcjUTeDtvapFL0yOjXz1ywz6AKvY",
+      "sealed_as": "v3",
+      "json": "{\"later\":[1,2],\"password_kdf\":\"scrypt\\u002d17\",\"password_protected\":true,\"type\":\"text\"}",
+      "type": "text",
+      "password_protected": true,
+      "blob_token": "ZrXh1Cbecyzt--b-GKbPxaxk_L9yu-X6LAXkYvBtwMA"
+    },
+    {
+      "name": "version 2 without a password, relabelled 3",
+      "envelope": "v3$Gbc53Ya5NjqescrUcUjlQyNNXAwRb9Hv$yXIUTdkte_qyeIdL5CN_DFfIngBMB-VoWLgYfDgYSJ6qxsPKqOZSe034Bb8anvoGpbPOAdHvFlqSae2O_fnilbrUYRp9A471Cb5PO25p3NjbtiRO9A",
+      "sealed_as": "v2",
+      "json": "{\"type\":\"text\",\"password_protected\":false,\"bundle_name\":\"secret.txt\"}",
+      "refused": "does_not_open"
+    },
+    {
+      "name": "version 2 with a password, relabelled 3",
+      "envelope": "v3$QuBjEhrsGr3pvv9wRhlIac_NN4EVXt54$VE557SnLoKMsmPeMqQY5RT5MvzPF19Zfm3REcqH4hIoNaG9xCWQ4_J2X9o0EYPdUgFnpzE3Dc6MW6LVaFKP4I-Bu9diGeUB9pdJ9dQw4PWNO75NB23qMuOp2jl793KocSRohka4",
+      "sealed_as": "v2",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true,\"bundle_name\":\"Secretli bundle (2 files)\"}",
+      "refused": "does_not_open"
+    },
+    {
+      "name": "version 3 without a password, relabelled 2",
+      "envelope": "v2$L0ufMaDdm5ijLqAheiWkptG0-dFAKpAI$w2XcGPNng9xGEIQmc8uTXrCe9VgxDp8Iern20ofTzu6T7FAA2o9i2wAEISUZbsrrEWPEePH8ipa7YXiGlJacgJUOfa7vt65yP0gdNNGTMAB3wvSdR5feTRwylZ7MGfdVTdG9KqirGgWXuZq9wYo1EUoqhBaTzPeiJxpmKZNgE9vkswQ47qZOXMYJ6nWSRXxrMZ4AO1GzlckwN3oI80QkXfeL4sSOoSWdbgHVITyR0UNargilvnM53wfQW8QvGten1iVPKsKrhmCfV4ja5Af-SXpUSUFk9SxisnaEB4bEJRAPT5KNHlWoLL-CtUWIFB-Q7uT7lyhY81NXdM7OKEKVJT_1jIlVZNSxZvTIx6mStOq1C3eQA2gTiw8EVb8DTZykpVTAaxSiHXc982bpxN1Hm5qwYD2R1_EqdkV3zbO5ipNjDF0z2RLtLNUTXtpSqqCtrxYuhC4sLXENwaxM_MnUhpI0wigRU8svE2SduSfjuH7uIhYbF6evdZnlabU608zbsg7SLOcPyodKJxv3BJbyfZqIjjfAaZmWDdvjhijZrwDe_TUfb08NbUH4Gh556edh38wysiSMpl5SpaOhCOmYGkuLguBKPtdrGBt_pSn9pszOLgv1Gc__8kxt9xgUB7_0XkkMq3iVo1ZhQ5HfHp8oD2G6uu9_FYF3hBcCvHwjCchsUJjtzRnCvlI-4i0vSv_U",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"text\",\"password_protected\":false}",
+      "refused": "does_not_open"
+    },
+    {
+      "name": "version 3 with a password, relabelled 2",
+      "envelope": "v2$enY8ByyP-gJ8MxNwbDETsZJvb9bmf0G4$-VJl-cAKp5_6IoLtZXXE7uuFXvQqd2_6UfpF-9OPSJtMYSuUTPpPGw3KOjYebZYo0-Syn3S_e4GyC08od2SBiC7qitFkWvBxjg4UZGPj2_uGXAhNe01RiVPtIgqxAr9A7mpAQeXLqLobF2DkZugnWdjsvd12vGopPwDOV-ju8LKZGlvVQRwrgf6N1yiC80d_IZJufHWdmiblTvWjzxp2BUHLz-W5auW4Qs7gFjNDFAX139MK11e6Chq9sv_MnvUzFmO3HMs151Sc48gOwwc2Lwo7Zlda31JGLsgSi82BwRQy5Mya-67jXeEZpOKfTduHIM-54wID9bHCBc7RNRphy8TduKa2Sz4BdkmTrTpSDeZgXcLB8KM7jM88Nc5bh68DyHfrqiPswK8m8EHG-gq4pvs7OU45wIXUvKO5SEyiQl4Vohihlm-kPwQFWSe6m2t9csTLM5r0yzo3WRu0fIj5VrBv_ZGTlG5dnQqFU_MfLG3iIcEarhZnXpWetLYKsSWsIjHPm8fAFNk84fKDDp8VuP9aj9d7L09oWT-cYvGLiDpBlpvIqpGzEQzHeyaD3eArO6N57aD6PmwpFxF2UwwNSgiaBWY19A_l9HQyr0kk506UVc_6fDNBJTen3xcwVO9uIL5ZgEgGWaC99kwmuFS8LT0VO4378K8UVv9r1y_m_JBv3xBr5ekieYJx3b_2IZKa",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true,\"password_kdf\":\"scrypt-17\"}",
+      "refused": "does_not_open"
+    },
+    {
+      "name": "a later derivation",
+      "envelope": "v3$fAFGt7D4_YOC1Laclek5sFIsE2u3B-KD$-UfKPTUduiGwMkxqTadwRIWb3Z9wRaULmkNCXC7X2Nok-sMd0-OzenYnVYrmX9kOsARolwVepX2ZEfWj5KhX5M7JL3ICqgzSoC2cjDQpC7kucgsUAqmfmqr6T9pNhKO_j67RUVBb0LwDBm57UzjrhseCLWIkjiBesLLwz0sLRr7Gdgo3G-cJfTF1fBgDTmgMXqO18BMBhIdt-LNrS1OaIB5m5t6uYhvhGT0CVNWECvDTD-Sr-7jCbCszS8EAwkLQ9qkuq7--qNwEyRCEziF02xLP7eQDBcj0Mbuh2UyTBQtHVoBtm5MozqyK-IehJIw0rI-heWCgAWNWS2mvd7UJbh1VU0ZNpLRzvfqnh7LawkmSrjcgcdoyHXVYZPI7g04LWjE_8SqfWhHNcIezp9Oc2F5CaSwqM55gGglblbc1dDLS5tdoTkeiqjVIyO-w6dngnDrRVZat_LQCrVYuWb-6MLjq2Q9INUElnwbBamazu3KRyZsmkuGImad0-XEP0aHYK3CTH4Dvg-z336D9h9BF0lBaGV4O8obG1Z4ncKd0Xqkm0B0uW2qGwvt9SifRG1EJjNmNOZE5Bz0Anu2wWrrDQCZAMcB3JvLOnRsU6FtkVh9JryiVZzSY4v68OvbNyLE7B-m8XaQxE0aFjmkFeIWZIpGX_MGuqSC_eelVq_Qv9H1CCB3OOUhNnNTrvAMrNV22",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true,\"password_kdf\":\"scrypt-18\"}",
+      "refused": "unknown_password_kdf"
+    },
+    {
+      "name": "version 2's derivation, which has no name",
+      "envelope": "v3$6K_qKt13TdOCZh2-zK1nd06TpD_y50Ie$Z5UZVM6ylRBIApNp6ocVk0eXswM7aRpsKWE-xGgti6ZBNl3aSP_pE6dYuWJe7s1tWdjh1zhBxaKZwgIs07_iB9qLh2Dv9fXFjL5JqDFuQXLPM78alvSwcX1plxvdxexYup7-RumaT1riVUGrNVryvu_4gVMBah-NReUowsDoYyOgo-cKAuocuqxbYPdMqJ4IZwMxA-VTTbRsEpRW1MX15VerMh1xGvhzAyu7Wo9ykyAilOnnidvtrM2LPQrdLfzSY78n9iqqFnXf2rJShDyjkVyM8ADUAUhswcAM7Y8gFmoc00QSwboCmU2grRD1tzuCfNc6_juifDeLkrN4HtxWwMQk9Gl4YDVHiEIv_lYTwGx7G5v1tCu5QvdmtTjAXfNO74sz7u2fsFEVP0fbwQDh4h4mXKeL2iUwT4gDEQYnVeqGYATBeu4Vo3hl9j7cnZReI-yQWyQ2fzs75slq4R8EyVZYwzA_0_ID12BO7nNaPXq0p59uwQsVg-P0qImRpE0qvM-IpHW01hBlNafXQTiQeVb9iSkd-ZKAyfdORl7T6r0KsolYA2CpSf_uXglSKD91gzpx9X4rH48kvRT6t-h_fu9EQg9ICw6cfyUdH4za63I9mxBfYJ2ND6nZ8IwyF8iAelBdd-AEtZSAVk36gABVF30xEg_ExvkdeZXhQa3FB5pknBUAaCs-BsSOE4Jx5P-4",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true,\"password_kdf\":\"scrypt-14\"}",
+      "refused": "unknown_password_kdf"
+    },
+    {
+      "name": "a derivation in other capitals",
+      "envelope": "v3$LTBGhvBqOzmjNVqxrBS4ThelnFon9TT4$xxJqP7Weez6hvEwWrpVoMYn5QDjeqIWK7HD32r4KGsLz0TIO_2fnga6dbOW6P54tKt4m8zIyzGsZ_tMQsp30oQbC-CEm1_OIyNbzlew0l8TDyXmqvQQunohUbg0eet6loGOLH52UpTU1fv30MkbMZWGeJjlf4eC6rxuEV4dCY71bDvdqb8IjP3T8lSqGMfSDxBZYr3Y6nir6-ZV_KrTkRbQ80HYe67OXGT2CCRqmrM_7Mlb-6FgfsLNPOWwCG3RoSLTH5YZInArINjBmKOJrlA1bJ_NQkZYLlo0D8WYa43aHyCjYH5TFtlNTAY_C8_WWUnhAeBYKoxfSvehrpnO1raeEiOOYEqweTXeSIMzBxL4AebL4rJeq_O_hfW4y07fbi5jAGXXJy_J0faYFqm474u2N2BvPfZBj9qOcBfDmg9WXNZg3QknFsaGxDCUVsg3QjirVVmDrATJONPgq-m2Wnj4i0wrwnKmoFn9Hk3lZtQEK5WcJLm1xv9f2klgfeVHo5RZ1-4UhqcFNUafKqoo19y992rUSCtwUWjM9lVuHlhnXG3pGd_TGB8yAH7sIVQfykjIcvdjAtAqpnuKqUqI_993_p_dGsAe5c3S4HgIn__yGkrxpKeF6KiEn7K20A9buo2-yN9Z_9SV8uJNIB_TmqG9VqQfDOg1OxNiZnbQI-PVtNfjJrtIl9Ijz9uw6RUsK",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true,\"password_kdf\":\"Scrypt-17\"}",
+      "refused": "unknown_password_kdf"
+    },
+    {
+      "name": "a derivation with a space after it",
+      "envelope": "v3$Q5oUcaORb-YXwQO4oXz22glVpUxn7gCk$sJ-zHZ6nbXlUCyvblHv4MULdUb1C1lSJBSml_BtvxdzVH4KXBX2wb4w1Lxh9RR-9zuZ55Qqs_Tu0q4b_2v4NYsj54o-mfbg4MNBszlICX9cPRIMMMXLyEMBO_miyuAmjTiLAk3UYd9iUwIGaakwMxUYr7x9k0z2w_4qfIP-x0rQgtBK5LfK-p4M0MfNX1WZtU__qwOCAwVF-UmpM9oyRGiGztJAAB1Klw-4JAysNx5h1K9ZclKpOiUA3LZNpEK0tcd77mcIOfh9MqW0FaH5DVnVposCvCIV7xxxW7vKVQ6SlfiLQslWC3vCUK7_lqv1D67kkNx7YS8ItljWbEXdFjXAsKIC6O6f34770SCoK2IGCaaEa4Cq6cLfcmPyBPYgjURabXEY_nbF0tD3kNjoTKlBha-OQRPcqQeoSBwFgebNJXyH_o_0znxlC83mu8RO3SN9kQrYEsyfXImesi0BobkIDrbvbc6Qcia-sXDTOCdUZ31dPVZ7lFPqfCB03p5VJeXn75UBDlsyfJD11rH3vduQXZ1y9sB2NKQyaZa_JAqL3KmBkuNVDfWkpOoHIfqQUVNiGNQAE8uEXSqABoKOgTUghT-Jq-nSgXfuY3skNrM-HByrtHXA-oOxwyyeFu0APdIw1JQ0JsfKpLi29vmq3z_WrEJLmo4_m_9wrmvfqVqD1_X0Htieblg1GNRs0pVoD",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true,\"password_kdf\":\"scrypt-17 \"}",
+      "refused": "unknown_password_kdf"
+    },
+    {
+      "name": "an empty derivation",
+      "envelope": "v3$O6G1Z2Ak38QqdrlPn6WhDPgL3bajqpTD$cpo_H85kuDlFr29e7Byr121W7zEiw3_Sdrtl-fnQrJ3qobog0bniyzkLITRkuAdi0DstKhwKP4rRP_AUXUoAg_qn9Hh56tn6RLJYKbgEF3lNwEQWmsSL22g-EHiu13kJyWVerI9zNfmynalsF8PePIiHB6FuiACZV1GrlQ_08jQnAcy9eU_EURRNxoGSLU_xvFIaiqcNwc7YguoNg_ZA0wJGXMXYuOSsh3t3g5YTaKGQsMSJqSI_CawPcAvMjo4aPV7bLxnAjgLtpHu4sxj4EIrInIxe4CnKdphBhlaP6GHCnOsy2E4Wrqwk_-EF-ljbEH01EcRi2F10kjqPsxaRXdSUVocorvZrdJXmMl-vR6Xs2Op1xFsAYpr6RuKDY2XuYX3BXQAbYu-18NTAQe6k-qo1I5YgF5yQlQ_GdaatRC6F2vLwSvj1RkGjOp44MzBhFkxuSbihN9bUYjvq59W8xNMpaxc7NrNeS9T71ta_SD-O05vSucPm7OC86wdrOfPiBfT1RT52hTt_hvYG3S1p5ERy3k6o7gO201sPQ85EG02klnOiqOTgHGrZQpyF-t7K3YnMDMW7MY7iXbH2KPZMsAmbW7fwfmTWRRcDVLtzStiKV5848etPX2WP2-fxqlzzM1wVlwaTHcTV44rvGSoJXPCdpkPORsZt2aFzbJzFKJIFrvb6mvdXJ7O54ejlNCX7",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true,\"password_kdf\":\"\"}",
+      "refused": "unknown_password_kdf"
+    },
+    {
+      "name": "a derivation called as every JavaScript object's property",
+      "envelope": "v3$081kgKXlpAX6Yh0X2JY6KM0a515v8jBo$2qSJJrS17ONnC1yEU24RiixoEpZ72QkzuLFl737MN17If9Qy7J--uVHWwRQRUrfIl8X8owqF72xiy-ZbIvnNGgfsItPajE77-wIcRl1p6mst4g_VJZ8Wzqjc5yUobzH_tVphsQh6Ks9MIv3iVjxjcUUP2bB9urGoMb3EStsPhx1dYQrx9TW7PnVoTXDUEXGniWFAVg4pyC5cNtCU_USHeOD2xuwdLl3kG8urg8OzGQ6Tt62CNPD9Qy_JQ8QoIEonDH1yEWecy_VoNCy1o6dqeU6ouWvgNIklrNsAjvyabBrMWDmBaWH9XyxeSyz_5DRRbogCUATTJXFefio9dc2SfPe-H5m2H1zONoirQI9tY0Ezp-yYZJzpFs_yaTL70ZolGsiHV0KmdE2eG4lZ5FehSRC1-bfWt1TcuDxT3aqKIFyHyEcf30U_2Sy9UdtNGtwJiuLDEZ8kvPRp5cSZJwRpdgkMQZ-uMuNBUCYDI3PwGDpsTgZpUmPjNvuOhsqVGu3GNq9Li5fcDhm-YGlJpXAdEXJqotvnUhV1g5Ubi_f69nEN2dEKDa3Ewd7WEapJf0-l_2qAm_S5io52js2iuvIJ-ubA1CsDchBOXbL0xSZ6vyBVN-P96Y4YHa9vMMc8v6e2eO01W6ow4OVLBN7jWAu117bRyMZAN5GUIryhvCwOvKeF1tAu17DPJYQx1F2EGX7h",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true,\"password_kdf\":\"constructor\"}",
+      "refused": "unknown_password_kdf"
+    },
+    {
+      "name": "a password without a derivation",
+      "envelope": "v3$kOJVB6G1p5bQWlhOOgHwwUQQ35AJ4Qb8$FcnbjMr-hv_Cg0aTzlcrFQQbNhMn5GWayK2Gp-_m3IvJxqE_Cxb_1LGZAD_OX1On683Aj9X-9_OA0M8N7VsMwYO8EcO_lSwxE1lNIvHDIyj1yWnw5ZlS6J6smuEzwLKjmzJdECP2z_dAyuHvIWnnvcfEIpRin57T3PkOTYcK_7XrdyZGDUByUY5JylaYtsFoR2kpaVQgg8hB_2KrLbCKpfbZNpRaxYephcZFJqxiZEFeP6t2I3GZTMiOs1W8FhHQplZsTVd9JgeZXHqLJh1zsHrwshurZGw3HSb9jN2CVDOlZGzcuuPnp1IfwgjiBYf7RBNvLPpIYFUs5zkACq-JrcOzhbG816dYVEJvMEjySp6Mt1XCn9nd9XnhPbpX69XcH9rbSQqnyu3ecu7iSKr0p6QuZ00ITT4awIZtBTmvdIb5okhBy1C_JaVCNLwkLyvrSu5hoRjF4cN4Fkobj793wEsme488xTEi_d3Mo3oDSLqpikemqc8jatUsav4iNd__0xzudNV6LxTcRWuS_JTUY3tIFZ1oXNbgulbDi8DWrQ_6uFCD0PYF7wQIrMjJ7swZmpUkNcXEaS7kkI6dNapl6kZDJe-gUyk9r2nd0aopZP9p5ygUpUMukTTTVxwswSOvbCZluQmBwitGk9V9tMY9nW0OzieLdWiguhjLKlgdqQoRfuJ3n_Wamd-TPS2QEPZz",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true}",
+      "refused": "invalid"
+    },
+    {
+      "name": "a password with a derivation of null",
+      "envelope": "v3$VQ-l_D5_HrB0N9mh-368ERWVcVe7GYry$s0srzSxZzRpr78cM-Wmiye0juNkJbBtcUYTcBCTSmIw3kIc59wZorySmE47RY2l6cmmJpCL4U6QKsCMhNYPi_e_uKDUXDGbvoF2j_6mBEHVvZM1Wl1NoEKeCTOFiJlj1CiqENC9iYf589XJqQYQhk3EyZvpDLoPJ2_FknWujV1vbGxI1vayx1LK135z-1Qsg9dhMSd0qG6nzkUgVi0Ga6a5oJ6QuRk0AktyFrf6en9oWbyj94J0XjUP7SzkqtSydcHFHaF3WhSoyr0So40eMVovewH2KW2Viz6E_haSKThu7YOUupDc4pcKWLvKx8Ca2GMhLKBpRdD_j2EzojDTJxKUMnK5xK0F07yTjzQ_Ec1FtU-NN6hjaouM5Sw5SYdQzwEPMCreg8QfPiZfUpVF13mmjB_VRP3VrJee4Qm8E5Hs86xykPWopntlZCqhwYnbV2cAXBwraJHhYAMEea6rpN_3a1lguNA3XLaqMnnhmOPi9ODi7nVAthUC2A-iteDvlIe28k9wny8pR6bYyhnmUXu40KvA5G3bHiDCWE1yfNNavd-rNlFVsCZCPT5PQnVGM3EttLyah26_zqLT-qm_p08toj5B2XTALxE-H64AieH2MbXC72eNHppmQKoyP5oOPg8H0tut4lC00CU2wduw0vzKJxD9sGH7tUCZUk6f_0IPKQVMmKEJhRk2enq417A07",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true,\"password_kdf\":null}",
+      "refused": "invalid"
+    },
+    {
+      "name": "a password with a number for a derivation",
+      "envelope": "v3$D7Y3pH3meoKbwQKywBUvkKO_hKS8efcF$w89h33kRc96P2i1YnO3xkzXsm1BLepMv9rb2koa5NLIW8c0BgXw3pHldhdqCg5LVZ33Jk5cbi4x0sPXovobKvoOHGUQAtY47CN5C_2bMKEYtiBSo4eqhUEXcTL5QVojYmYm7lVZxxlfeen-bM6mJUV6l67z5cJl3MVuccIe52Wq7_iiKWFPtXNQSjSbR80Cx3SNK3EaTzdAmxktC9uQ4xbLKnzwjgK_arDrrc6l3dAUIJja2yrAC1CdQi3hwVl2aXN3MBhDy94f4aamfEggNT3XbwcIsleILAFKMsoFOKHIAJlQM1vPLRtKak1tru1vrElF3jkwmNkz9ofzydyDwuhDbMMxNzPbNbzraK1x6-qrqQQkTeB0KHAiFA9ExOjySNaEWELmDikQJ8W8GQri6Y-yl9l4KWdtqWBlBmXRu3JTijw60-u-vxs9Jowy8gXtrKY1_Kr7dc61x-pn_mAAQCjDODHbrrQ_vxkmAbEr2aD22WrZbhjJ3H3GKGCIXnMoKwmlWO-0mrEyG3w2FeJ96Eq_rF--T4QmHzb06yqpojjbg4Vab_TR2GXPQLJB2zrufTcxvaftBuREYQtQhPffZyHm-PU7jqVTGsZR1oRbPULdeWAo0KmW7ikr__Nhi6TUuoAdm1qd1-IC4i3iNs-zbz6IcKxaVmTY824btv-WZcfWb3uCe9--HuyoSOMyqXidd",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true,\"password_kdf\":17}",
+      "refused": "invalid"
+    },
+    {
+      "name": "a password with parameters for a derivation",
+      "envelope": "v3$ckyTDHX4K78aqF1jvPEWyoFDmLE1mZN1$EjyrtkKB1yj5e7F-_yl-kO9cVNPbhktMaFeQA26BPiq5_rSeY6pRB3BYnyTG_4mrqMRQb8bI6mlovee30ymCIWY94UFfKEytvOvihld7IB9LktBbCt3evd-7HcnvqUBMyy4x23aCXJBDaeMXp7uMgDZGDkLipUnWhBkdYfpUi8mTDuy1K6RdJbTNJybkinBoOuk64vCq6uDbrkeOX29oMPge9cWxzDhX2kg8GfAOgooDXsLSg3JH2uI26XpWvQPygJ-1aAAebAEjgmyJrUEYBCKm9jp2-qxYwy_aoAIN6Du-mrpQ4_RSnmPlO44YO-6WAr2Jj8XHr1nqPh_K0YXEdsSsbo80Q8GpFl8TjiZfFKu4tPdasxJM9H31GtFXXk1u1Z39jleKl228XnRiYrZoZxtVkSrnUG5Ayrm3xXWyUSHAa6QktbsH6-Lm9gbMODfJRHptjy7_R7RsK0P007WGP4RQkqYf4I2G8gqL1OBvuX-zzEnAC4X7BtfjSio9ucPknCm8RWP39hf6XNFelljaMQ8nRj3nVt-_JEzzEcAqRES7LfffRNHjKezenIdgVPyDjdHYL_TGS_bdm3yC8UrpWFnXu_2h0-mvqAb4j6fynZT9qH9lq2Ht95QROCx4nkHkn5HwcPhPtNd6P-SpIDDVswLqV_AokOCT479_QBgVaNFIsoGSZNPJu0tTQ62XrO5A",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true,\"password_kdf\":{\"N\":131072,\"r\":8,\"p\":1}}",
+      "refused": "invalid"
+    },
+    {
+      "name": "a password with a derivation under a name in capitals",
+      "envelope": "v3$YVqhy3yLiwzyn-lcAFsAlFAcn7uND6tA$rHrCpYY1dZk-yETejEq6HWrvwtVzEwGB44TjhgIskKQRZNCnHfpr5BQuXEcP0DiYEw7FiJVe-JZopugquacoV_EKEJszz63KEOE87k8ihs-jkUexwObXmnxXE-jZtQv4KLVbp5Z0esDqPRn0uVPL6pXfO4fZ4tcolQRmYIE5mRXSs3gMpfaKeNSrqi4KcHI0NkpIoXO_Jk7oJ09EC9CeJmsSQCCb6KiK3Al64qwMXQrGGR-dbktZT7vGNDxaEUSmZbF8jFgDz8bvDijuf3Ezf_27XIUJl2ryfnZQoRFlHvejyC_FcnZv-vx04gUX-AmFTd_0CqXdOfItk5AmfItOxUloT8ckZ1JWTKc5KcO-foFCIucLoI5X0IaL4LcDd5msHMBiGjmiVgiZhdtZUipn3WNS5nIuvxcfzg4s3Oz8ibaE_IlQ2-2Ur0W_srlx6ZmuzLvH7dECqueHlxiy01fMiMHM4-AUk6MeH6AGOX1jTcUgEPgphkLJQwfSksOXUsqRpz9Ncd_Xl7MNIE7_zaYm1fvUxC1vjZ1vRi5_MFTlhxanue-bMEo4_NO_D5Gz_K0IoEXZ1R00zOhdebioZx-wDWvX_EgW-G9rQEusmRIIonqbuP2jVQC3wexSP1e0JK1ILhSx2jZhKXMtAzdmFqftgmgZIooLTCUjT8vX0F2s62xwOXBw7SOqlyoee3s5hDcQ",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true,\"Password_KDF\":\"scrypt-17\"}",
+      "refused": "invalid"
+    },
+    {
+      "name": "a derivation without a password",
+      "envelope": "v3$xouAR-qsAhQc00405gzVIIGpCK1DQJp9$Qr5Q6A0D7vzG9my9Ot64TXVhKiIxA8yd-QJjQn4obg8Gkuyv4-r1OK1yZi6sB4oCnaqUGYtbYPZ5Xl1wH4KyX2w-JVYc3mfpwPN2cK5__5LxPg7ilx4tIcClFkh-fslw57-TOCb6_h3tazTMoEtAJB-4jgAGJRRztM8XN3SiwPwEW9q566uxOjk6oCkseGHVkKnqlaRpwWxv_Eka6WaCWUf2BOLnHZaZrn0l2j6Vih-gNZlFdoMGrTKmVjDqB7ze_NGsx7shQ23cA7QsxtkpE9oduiAjNNNLZZu6i04LQlt1Trh8Pa0EdPJDxRwp3LSZgoSY3ft0gOFLAf3Yxpdx-yyVzdIFzLa1GHms-RaVi9aqr25P3CoU_VdpdOSOU1ePYrjz_ItldW_JlzjylDqk4wVYEodFR3JKP7rMo8qwx5m_diokNuP3-IOBdHvN03QJ8uHE7CfBQUkFNvxQ9qZFYzQJLz3acGYYHAlk6QyBFAbjsw6RCqsr56z8_uCJpi3B_OhU7-qMi4R69W66KKgcFRCVSde1J-bfDE0bIO2pjtJI8oUmYvfqm1SZ2HrSButvs0SCRQdkxtT6rFpplfjWi_qfdppQYMHGq7MK-mgdjp9SIyyBporUFeQRJ_8uLW5AlSTBpnuWonOWHP24LTDunpx5xWrsaA_8p-0YnzAZiYpX_Jv6cJkCmfIxWhkAKRCj",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"text\",\"password_protected\":false,\"password_kdf\":\"scrypt-17\"}",
+      "refused": "invalid"
+    },
+    {
+      "name": "a later derivation without a password",
+      "envelope": "v3$e2zBuIAyOG2f61pQqijyBpK8VFW3JoF5$8JNdQPMQErdzpOcPYK_6l286GSjFbBsxVtactlXHdx5u1ymwKx6A3aB5U1YeNh0eE_p8WK9SwNhIxdVcXkcsFbkoCoB682zzDSvkT_znlhC5V2E7iZXpEVwR1RZOkV0wwY-ZG3WOGiwRbjsidXSgr5pr9glNPMLO18q5eNtK850Prlefthw0br1NvDNug9QyOY34t5i7XwVIF6W5nNv9qzPCDfSdPCa034ddccLZ0mYI5jk8tWcDfLLrIEEWS06WY-54jy3HR2XqlTGoIBTIw6AbvRufAeK1BdbqO1f2hLEsbdIhGiesNPwL2rcxcLKuA9psqr90hrzX1UiQIHc-5W0z39tTwr-qZKVQ8PxZGYrVd9OlmslKCkI-lPfC4tbsif_SJJr1cVS1EfpwiSLioJPdbtSmJQ6puRc3Ofy5JotGmtWqjRr_gZBh4arEH5NVT4LjYQDWQcEiXsQoK0xd8F14Ooh9hjZhNoX6LBtZ9JGovf2SYXgbZGB5ayXax1ZrArESfR51w6FyLJi9vzB081DpOU-WAMPgiSJyqBhpfBdiGsM-IOKQXH3qY47lAODJZiC6rlNzrVgYMlkaTAIfUphuO8i6kol-D_-8PbUo545aMryftxje0bQMhTutc9HtODmVJCW6aOFRlCwYYj-ZDp52VBLp0koppNGaVeRCJaDTPGypAqpu3WIuQU-ByBz_",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"text\",\"password_protected\":false,\"password_kdf\":\"scrypt-18\"}",
+      "refused": "invalid"
+    },
+    {
+      "name": "a derivation of null without a password",
+      "envelope": "v3$VKSao6R_Kku93iiYVnEfldBgX73-4hiP$n7H4tYcAr5aZpemOHJndls9NKo71K3MOD_65TUCYCELBElBjCtHVQco7RC2TETsY8BODLrB7b1xezHx5Zj_K99nkk6RYobXw-vM3gqYftE8ZIO-wys0Fd99JriXWbDS9L7cMnlPTQZPkRbmgfq7aEeZr8LZcs9YlUDmziPDm_LYA8hYxRlkhIs_7ECluWnGOTo2C8Qs4_XAd2xMsvvHoo9QsEs-6pAGtw-yalvGs1dGVSrSblazOLOUFrIUa2f9c2FmQ_RzQpWtSEDUp0John96fLN17_8SF9xBbDSsyEfFNJURGgYaIoxL24PwsD6On0gTrhx3GL8d0ZjZkxk0Sox1hrSbXwbyI7CUeKoEEfXrsNT1MdHz-GdHjz5RnmH9ioeV3ZGGQvs587jo_yhpaiCDqDA12Z2Ncht7e2jbDTKrjp9kT0V5y1O5Xmn1WL5m6mtV2HN1AS5F5EiEc0EkuO7y7P1FqCaTBivB7AFXBzTmjeiESAiUJ05b1K-feCYh6ahp-lYcV2uuRgEE_ZZ_kzToUMeETOWYpU1m4TSN4DKZL_HOmegBggnSEcWwLteBjq-Fqkel-_8Yy0A_14mFDu6trvOGF5WWHs02fOVzCMIbldJXX4escvZ2a2F4gpZQ7W2mv21NEP_acgvFhfKH6LHa4R4PQqwpLpAhp3dqq9klGOgkMsen_vV3DyeZLEHcK",
+      "sealed_as": "v3",
+      "json": "{\"type\":\"text\",\"password_protected\":false,\"password_kdf\":null}",
+      "refused": "invalid"
+    },
+    {
+      "name": "a later version of the envelope",
+      "envelope": "v4$kBb8fBQNDlOf_xwWdy9GaaPpMRauStn3$WqXCdSEUTqbOjsVDWIC9w8tcyj0XcrpyyqYsnRKmkoNzoe8Bt7o_fR9QjvKD6Qo1sxfh--m81ovAvNq-e7D1rWGiB6kCBoAM5CUrrrTaiuWIIXMXVQs6VQaKQrimQyXLqmNELowDdACIP_CcVUZJteFdsuIero9FxzPjt8cazPwWkLZaGTv63E_XfteTDcNHYtO19BCIwhukD0UnBT9W39eHKNvXWJElKhbbO5X2UYiU4mwePrfKXqQ4akaDPZ7PPi-sP9HzGjMhRzJ549KuVcwQ8iuYDEMW4cgn5etk9kSmkQNFsqBUlSrEd3nLGjSovkt1Z-HVH8WvU4DHWCJXa8OERS_yUz3kqtUk1jV_qr7ZRRkA_3d8wAYLgGrC0BlALgZmvXePv28jWJh5NV7TOhxRruzg-Iu1E1Vgh30Vlobp5HrsJwuLYmirLb3gqBmFeKQqVoANFe7Mn1yAt-58e863CO7V5YnzL2_cDFtxdsdvIv1PtejsrUKKFu2GVs2Sn_AOwyD0FvApWBxzzDs4SKscDC7aajMKtnVqbYWAYt349T9_q9AATuTRERUyx_5rtDB1V23pkXc8fidxhH1ysoATItA-g2BF2WdurnzI2B4-MywEH_zNFh1tPYMMIDn5CYzkGM0iXqrTXzm7nC5g9MxxXy438R-J3iODC6_DrnMGG9eRz5kGGjhtCdTGTzDW",
+      "sealed_as": "v4",
+      "json": "{\"type\":\"bundle\",\"password_protected\":true,\"password_kdf\":\"scrypt-17\"}",
+      "refused": "invalid"
+    }
+  ]
+}
