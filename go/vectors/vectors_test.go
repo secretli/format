@@ -43,8 +43,9 @@ import (
 // CI writes fresh, larger vectors on both sides at every run (-big) and
 // reads the other side's from a temporary directory (-vectors-dir).
 //
-// The committed cases have envelopes of version 2, which writers still write.
-// envelopes.json has those of version 3, which is only read for now.
+// ts-vectors-envelope-v2.json is what the TypeScript side wrote before
+// version 3 of the envelope, frozen: nothing writes version 2 any more. It
+// goes when reading version 2 goes.
 var (
 	writeVectors = flag.String("write-vectors", "", "directory to write go-vectors.json into")
 	bigVectors   = flag.Bool("big", false, "include large and many-file cases in the written vectors")
@@ -162,7 +163,10 @@ func (f vectorFile) content(t *testing.T) []byte {
 }
 
 func TestReadsVectors(t *testing.T) {
-	files := []string{filepath.Join("..", "..", "spec", "vectors", "ts-vectors.json")}
+	files := []string{
+		filepath.Join("..", "..", "spec", "vectors", "ts-vectors.json"),
+		filepath.Join("..", "..", "spec", "vectors", "ts-vectors-envelope-v2.json"),
+	}
 	if *vectorsDir != "" {
 		more, err := filepath.Glob(filepath.Join(*vectorsDir, "*.json"))
 		if err != nil {
@@ -301,7 +305,7 @@ func checkCase(t *testing.T, c vectorCase) {
 	checkEnvelope(t, c)
 }
 
-// isOldEnvelope tells version 2 from version 3.
+// isOldEnvelope tells the frozen cases from the current ones.
 func isOldEnvelope(envelope string) bool {
 	return strings.HasPrefix(envelope, "v2$")
 }
@@ -367,8 +371,8 @@ func checkEnvelope(t *testing.T, c vectorCase) {
 	if len(c.EncryptedMeta) != 740 {
 		t.Errorf("envelope is %d characters, want 740", len(c.EncryptedMeta))
 	}
-	if !isOldEnvelope(c.EncryptedMeta) {
-		return // not written yet
+	if isOldEnvelope(c.EncryptedMeta) {
+		return
 	}
 	ks, err := keys.FromShareSecret(c.ShareSecret, "", "")
 	if err != nil {
@@ -500,7 +504,7 @@ func makeCase(t *testing.T, name string, secretByte byte, password, metaType str
 
 	c.Meta = keys.Meta{Type: metaType}
 	if password != "" {
-		c.Meta.PasswordProtected = true // version 2 doesn't say how it is derived
+		c.Meta.PasswordProtected, c.Meta.PasswordKDF = true, keys.CurrentPasswordKDF
 	}
 
 	base, err := keys.FromShareSecret(c.ShareSecret, "", "")

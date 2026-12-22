@@ -84,23 +84,23 @@ describe("KeySet", () => {
       expect(await ks.decryptMeta(envelope)).toEqual({
         type: "text",
         password_protected: true,
-        password_kdf: "scrypt-14",
+        password_kdf: "scrypt-17",
       });
       for (const meta of [
-        { type: "text", password_protected: true, password_kdf: "scrypt-17" },
-        { type: "text", password_protected: false, password_kdf: "scrypt-14" },
+        { type: "text", password_protected: true, password_kdf: "scrypt-14" },
+        { type: "text", password_protected: false, password_kdf: "scrypt-17" },
       ] as const) {
         await expect(ks.encryptMeta(meta)).rejects.toThrow("password derivation");
       }
     });
 
-    it("produces v2$nonce$ciphertext format, with a password and without", async () => {
+    it("produces v3$nonce$ciphertext format, with a password and without", async () => {
       const ks = await KeySet.generateRandom();
       for (const password_protected of [false, true]) {
         const envelope = await ks.encryptMeta({ type: "text", password_protected });
         const parts = envelope.split("$");
         expect(parts).toHaveLength(3);
-        expect(parts[0]).toBe("v2");
+        expect(parts[0]).toBe("v3");
       }
     });
 
@@ -181,7 +181,7 @@ describe("KeySet", () => {
       const { shareSecret } = (await KeySet.generateRandom()).getEncoded();
       let ticks = 0;
       const timer = setInterval(() => ticks++, 1);
-      await KeySet.fromShareSecret(shareSecret, "pw", "scrypt-17");
+      await KeySet.fromShareSecret(shareSecret, "pw", CURRENT_PASSWORD_KDF);
       clearInterval(timer);
       expect(ticks).toBeGreaterThan(3);
     });
@@ -380,9 +380,8 @@ describe("KeySet", () => {
       ] as const) {
         const envelope = await ks.encryptMeta(meta);
         expect(envelope.length).toBe(740);
-        const { type, password_protected } = meta;
-        const json = JSON.stringify({ type, password_protected });
-        expect(new TextDecoder().decode(openEnvelope(envelope, "v2"))).toBe(
+        const json = JSON.stringify(meta);
+        expect(new TextDecoder().decode(openEnvelope(envelope))).toBe(
           json + " ".repeat(512 - json.length),
         );
         await expect(ks.decryptMeta(envelope)).resolves.toEqual(meta);
@@ -393,7 +392,7 @@ describe("KeySet", () => {
       const ks = await KeySet.fromShareSecret(shareSecret);
       const old = { type: "bundle", password_protected: false, bundle_name: "secret.txt" };
       const envelope = await ks.encryptMeta(old as SecretMeta);
-      expect(new TextDecoder().decode(openEnvelope(envelope, "v2")).trimEnd()).toBe(
+      expect(new TextDecoder().decode(openEnvelope(envelope)).trimEnd()).toBe(
         '{"type":"bundle","password_protected":false}',
       );
     });
@@ -410,7 +409,7 @@ describe("KeySet", () => {
       ]) {
         const meta = { type: "x".repeat(json - around), password_protected: false };
         const envelope = await ks.encryptMeta(meta as unknown as SecretMeta);
-        expect(openEnvelope(envelope, "v2").length).toBe(plaintext);
+        expect(openEnvelope(envelope).length).toBe(plaintext);
         expect(envelope.length).toBe(characters);
         // A type no reader knows: the envelope is written, but not opened.
         await expect(ks.decryptMeta(envelope)).rejects.toThrow("invalid metadata envelope");
