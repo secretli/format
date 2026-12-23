@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/gtank/ristretto255 v0.2.0
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 )
 
 require (
